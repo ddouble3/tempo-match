@@ -9,25 +9,6 @@ TempoMatchAudioProcessor::TempoMatchAudioProcessor()
 {
     formatManager.registerBasicFormats();   // wav, aiff, mp3, m4a (where supported), flac, ogg
 
-    // Power/bypass, default ON. Registered as the host bypass parameter too,
-    // so Logic's own bypass and our power button are the same switch.
-    powerParameter = new juce::AudioParameterBool (
-        juce::ParameterID { "power", 1 }, "Power", true);
-    addParameter (powerParameter);
-}
-
-void TempoMatchAudioProcessor::setPoweredOn (bool on)
-{
-    if (powerParameter != nullptr)
-        powerParameter->setValueNotifyingHost (on ? 1.0f : 0.0f);
-    sendChangeMessage();
-}
-
-void TempoMatchAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>&,
-                                                     juce::MidiBuffer&)
-{
-    // Bypassed: do nothing at all. The buffer goes out exactly as it came in,
-    // and nothing is captured while the power is off.
 }
 
 TempoMatchAudioProcessor::~TempoMatchAudioProcessor()
@@ -59,9 +40,6 @@ void TempoMatchAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                                      juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
-
-    if (! isPoweredOn())
-        return;   // bypassed: pass-through only, no capture
 
     // Pass-through: we never touch the audio. We only listen.
     // Mix down to mono and write into the rolling capture ring.
@@ -104,7 +82,7 @@ dearis::AnalysisResult TempoMatchAudioProcessor::getLastResult() const
 
 void TempoMatchAudioProcessor::scanCapturedAudio()
 {
-    if (! isPoweredOn() || analyzing.load())
+    if (analyzing.load())
         return;
 
     // Copy the ring out in chronological order.
@@ -126,7 +104,7 @@ void TempoMatchAudioProcessor::scanCapturedAudio()
 
 void TempoMatchAudioProcessor::analyzeFile (const juce::File& file)
 {
-    if (! isPoweredOn() || analyzing.load())
+    if (analyzing.load())
         return;
 
     // Decode on the background thread too — files can be big.
@@ -231,8 +209,8 @@ void TempoMatchAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     stream.writeBool (result.isMinor);
     stream.writeString (result.vibe.similarTo);
     stream.writeString (result.vibe.flowTip);
-    stream.writeBool (isPoweredOn());
-    stream.writeBool (isCompactMode());
+    stream.writeBool (true);    // reserved (legacy power slot; always on now)
+    stream.writeBool (false);   // reserved (legacy display-mode slot; one size now)
 }
 
 void TempoMatchAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -253,10 +231,10 @@ void TempoMatchAudioProcessor::setStateInformation (const void* data, int sizeIn
         result.vibe.similarTo = stream.readString();
         result.vibe.flowTip = stream.readString();
     }
-    if (stream.getNumBytesRemaining() > 0)   // power state (newer builds; default ON)
-        setPoweredOn (stream.readBool());
-    if (stream.getNumBytesRemaining() > 0)   // display mode (newer builds; default FULL)
-        setCompactMode (stream.readBool());
+    if (stream.getNumBytesRemaining() > 0)   // legacy power slot (ignored; always on)
+        stream.readBool();
+    if (stream.getNumBytesRemaining() > 0)   // legacy display-mode slot (ignored; one size)
+        stream.readBool();
     // (Any trailing bytes from older builds are ignored.)
     result.valid = result.bpm > 0.0 && result.key.isNotEmpty();
     // Older state has no similar/flow (or an old-style vibe string):

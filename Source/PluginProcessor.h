@@ -48,18 +48,9 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
-    // Power / bypass: host-automatable parameter (also the host bypass).
-    // ON = capturing + analyzing. OFF = bypassed: no capture, no analysis,
-    // audio still passes through untouched (it always does).
-    juce::AudioParameterBool* getBypassParameter() const override { return powerParameter; }
-    bool isPoweredOn() const { return powerParameter == nullptr || powerParameter->get(); }
-    void setPoweredOn (bool on);
-    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
-
-    // Display mode: FULL (everything) or COMPACT (essentials). Persisted in
-    // saved state; default FULL. Purely visual — analysis is identical.
-    bool isCompactMode() const { return compactMode.load(); }
-    void setCompactMode (bool compact) { compactMode.store (compact); }
+    // Always on, one fixed size (DEARIS, 2026-12-20): no power/bypass,
+    // no display modes. It always captures, SCAN and drag-and-drop
+    // always work, audio passes through.
 
     //==========================================================================
     // Called from the editor (message thread).
@@ -85,8 +76,6 @@ private:
     dearis::AnalysisResult lastResult;
 
     juce::AudioFormatManager formatManager;
-    juce::AudioParameterBool* powerParameter = nullptr;  // owned by the processor
-    std::atomic<bool> compactMode { false };             // display mode (default FULL)
 
     void runAnalysisAsync (std::vector<float> monoSamples,
                            double sourceSampleRate,
