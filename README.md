@@ -14,11 +14,16 @@ BPM in a glowing ring, and a frosted card holding the key, the vibe,
 similar artists, and a flow tip. All text is all caps. The logo and the
 power button stack at the top-left; the power button bypasses it — no
 capture, no analysis, audio untouched either way; it's also the host
-bypass parameter, so it's automatable. Switch between **COMPACT**
-(220x400 — ring BPM, key, vibe name, SCAN) and **FULL** (300x560 —
-everything, including waveform, similar artists, and the flow tip) with
-the pill at the top. The vibe, flow tip, and half-time reading always
-show, and the mode is remembered with your project.
+bypass parameter, so it's automatable. When it's off, only the BPM
+ring fill goes dull grey (and the power button itself) — everything
+else keeps its colour. Switch between **COMPACT**
+(220x400 — ring BPM, key, also-close alternate key, SCAN) and **FULL**
+(300x560 — everything, including waveform, vibe, similar artists, and
+the flow tip) with the pill at the top. The half-time reading always
+shows, and the mode is remembered with your project. The window follows
+your system appearance: dark mode is the graphite look, light mode is
+the same layout on white — flip your Mac or Windows theme and it
+follows within a couple of seconds.
 
 - **AU** for Logic Pro / GarageBand on Mac
 - **VST3** for FL Studio, Ableton, Reaper, Cubase, etc.
