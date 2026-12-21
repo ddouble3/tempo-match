@@ -6,8 +6,9 @@
 // The BPM + key detection math, ported 1:1 from the Python prototype
 // (../../analyze_beat.py). Header-only so it's easy to read in one place.
 //
-// BPM:  multi-band onset envelope -> comb-autocorrelation + harmonic-DFT
-//       scoring over 50-200 BPM, triplet/octave tie-breaks (see estimateBpm).
+// BPM:  multi-band onset envelope -> comb-autocorrelation + harmonic-DFT +
+//       bar-periodicity scoring over 50-200 BPM, triplet/octave tie-breaks
+//       (see estimateBpm).
 // Key:  spectral peaks -> tuning-corrected, bass-weighted, harmonic-
 //       suppressed chroma vs Krumhansl-Schmuckler profiles (see estimateKey).
 // Vibe: a rough guess from tempo band + major/minor (ported from
@@ -148,8 +149,12 @@ private:
     }
 
     //==========================================================================
-    // BPM v2 (2026-12-20): fixes the 113-for-170 failure, where a dotted
-    // melody spacing (1.5 beats) won the plain autocorrelation peak.
+    // BPM v3 (2026-12-21): v2 fixed the 113-for-170 failure, where a dotted
+    // melody spacing (1.5 beats) won the plain autocorrelation peak; v3 fixes
+    // a real 140 BPM guitar loop reading 93.6 (140*2/3) — its arpeggio
+    // accents cycle every 3 eighth-notes, so the dotted lag beat the true
+    // beat lag in the comb, but the loop repeats every 2 bars, which only
+    // the 70/140 family explains.
     //  1. Multi-band onset envelope: low (<250 Hz, kick/808) weighted 1.6,
     //     mid 1.0, high (>=4 kHz, hats) 0.6, each sqrt-compressed and
     //     RMS-normalized so hat subdivisions/rolls can't outvote the kick.
@@ -158,10 +163,15 @@ private:
     //  3. Harmonic DFT scoring: onset-envelope spectrum summed at the
     //     candidate tempo and its 2/3/4x harmonics. A dotted-note spacing
     //     is not a harmonic of the bar, so it scores weakly here.
-    //  4. Mild tempo prior favoring trap ranges (~85 and ~140) + ~120.
-    //  5. Tie-breaks: prefer 1.5x tempo when it scores >=80% (dotted
+    //  4. Bar-periodicity scoring: biased autocorrelation (overlap-weighted,
+    //     so long lags on short files can't spike) at the 4-beat and 8-beat
+    //     lags, weighted 1:2 toward the 2-bar repeat. A 3:2 misread's bar
+    //     lands mid-pattern and scores ~0 here.
+    //  5. Mild tempo prior favoring trap ranges (~85 and ~140) + ~120.
+    //  6. Tie-breaks: prefer 1.5x tempo when it scores >=80% (dotted
     //     interpretation loses), and prefer double tempo in 125-180 when
     //     it scores >=70% (trap display convention, e.g. 85 -> 170).
+    // Score = (0.35 comb + 0.35 DFT + 0.30 bar, each max-normalized) * prior.
     // Half/double candidates are still reported either way.
     static void estimateBpm (const std::vector<float>& samples, AnalysisResult& result)
     {
@@ -223,10 +233,10 @@ private:
         const double mean = std::accumulate (env.begin(), env.end(), 0.0) / (double) numFrames;
         for (auto& v : env) v -= mean;
 
-        // 2) Unbiased normalized autocorrelation, out to the 4x lag of
-        //    the slowest candidate (50 BPM).
+        // 2) Unbiased normalized autocorrelation, out to the 8-beat lag of
+        //    the slowest candidate (50 BPM), for the bar-periodicity term.
         const int maxLag = std::min<int> ((int) numFrames - 1,
-                                          (int) std::ceil (4.0 * 60.0 / 50.0 / hopSeconds) + 2);
+                                          (int) std::ceil (8.0 * 60.0 / 50.0 / hopSeconds) + 2);
         std::vector<double> r ((size_t) maxLag + 1, 0.0);
         for (int lag = 0; lag <= maxLag; ++lag)
         {
@@ -239,6 +249,12 @@ private:
             return;
         for (auto& v : r) v /= r[0];
 
+        // Biased (overlap-weighted) autocorrelation for the bar term:
+        // long lags on short captures get scaled down instead of spiking.
+        std::vector<double> rb (r.size(), 0.0);
+        for (size_t lag = 0; lag < r.size(); ++lag)
+            rb[lag] = r[lag] * std::max (0.0, 1.0 - (double) lag / (double) numFrames);
+
         auto interp = [] (const std::vector<double>& xs, double x)
         {
             if (x <= 0.0) return xs.front();
@@ -246,6 +262,12 @@ private:
             const size_t i = (size_t) x;
             const double frac = x - (double) i;
             return xs[i] * (1.0 - frac) + xs[i + 1] * frac;
+        };
+        // Same, but 0 past the end (bar lags beyond the capture score 0,
+        // matching np.interp(..., right=0) in the prototype).
+        auto interpZero = [&interp] (const std::vector<double>& xs, double x)
+        {
+            return x > (double) xs.size() - 1.0 ? 0.0 : interp (xs, x);
         };
 
         // 3) Harmonic DFT of the onset envelope (Hann window, zero-padded).
@@ -270,8 +292,9 @@ private:
         // 4) Score every candidate tempo on a 50-200 BPM grid.
         constexpr double gridLo = 50.0, gridStep = 0.25;
         constexpr int gridCount = 601;              // 50.00 .. 200.00
-        std::vector<double> comb (gridCount), dftScore (gridCount), total (gridCount);
-        double combMax = 0.0, dftMax = 0.0;
+        std::vector<double> comb (gridCount), dftScore (gridCount),
+                            barScore (gridCount), total (gridCount);
+        double combMax = 0.0, dftMax = 0.0, barMax = 0.0;
         for (int g = 0; g < gridCount; ++g)
         {
             const double bpm = gridLo + g * gridStep;
@@ -287,6 +310,12 @@ private:
                 d += interp (spec, h * bpm / 60.0 / specBinHz) / std::sqrt ((double) h);
             dftScore[(size_t) g] = d;
             dftMax = std::max (dftMax, d);
+
+            // Bar periodicity: 1-bar and 2-bar repeats, 2-bar weighted double.
+            const double bar = (interpZero (rb, 4.0 * lag)
+                                + 2.0 * interpZero (rb, 8.0 * lag)) / 3.0;
+            barScore[(size_t) g] = bar;
+            barMax = std::max (barMax, bar);
         }
         if (combMax <= 0.0 || dftMax <= 0.0)
             return;
@@ -302,8 +331,10 @@ private:
             const double p = 0.8 + 0.2 * std::max ({ prior (bpm, 140.0, 0.45),
                                                      prior (bpm, 85.0, 0.45),
                                                      prior (bpm, 120.0, 0.6) });
-            total[(size_t) g] = (0.55 * comb[(size_t) g] / combMax
-                                 + 0.45 * dftScore[(size_t) g] / dftMax) * p;
+            total[(size_t) g] = (0.35 * comb[(size_t) g] / combMax
+                                 + 0.35 * dftScore[(size_t) g] / dftMax
+                                 + 0.30 * (barMax > 0.0 ? barScore[(size_t) g] / barMax
+                                                         : 0.0)) * p;
             if (total[(size_t) g] > total[(size_t) bestIdx])
                 bestIdx = g;
         }
@@ -326,7 +357,7 @@ private:
             return gridLo + idx * gridStep;
         };
 
-        // 5) Triplet / octave tie-breaks.
+        // 6) Triplet / octave tie-breaks.
         double bpm = gridLo + bestIdx * gridStep;
         for (int iter = 0; iter < 4; ++iter)
         {
