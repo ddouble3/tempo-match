@@ -9,8 +9,8 @@
 // BPM:  spectral-flux onset envelope -> autocorrelation over 50-200 BPM,
 //       weighted by a log-normal prior centered at 120 BPM, with parabolic
 //       interpolation for sub-frame precision.
-// Key:  chromagram (FFT energy folded into 12 pitch classes, 55 Hz-4 kHz)
-//       correlated against the Krumhansl-Schmuckler major/minor profiles.
+// Key:  spectral peaks -> tuning-corrected, bass-weighted, harmonic-
+//       suppressed chroma vs Krumhansl-Schmuckler profiles (see estimateKey).
 // Vibe: a rough guess from tempo band + major/minor (ported from
 //       vibe_tag() in the prototype): a name, similar artists, and a
 //       flow tip for how to rap/sing on it. An estimate, not a fact.
@@ -234,27 +234,118 @@ private:
     }
 
     //==========================================================================
+    // Key v2 (2026-12-20): match Auto-Key style reads better than the
+    // original all-bins chroma. Changes:
+    //  1. Spectral peak picking (local maxima + parabolic interpolation)
+    //     instead of folding every FFT bin, so broadband drums/noise and
+    //     window sidelobes stop smearing the chroma.
+    //  2. Tuning estimation: histogram of peak deviation from equal
+    //     temperament (10-cent bins); chroma bins shift by that offset,
+    //     so detuned samples (e.g. A=441) still land on the right notes.
+    //  3. Harmonic suppression: a peak sitting on harmonic 2-6 of a
+    //     stronger peak counts at 25% — overtones (which point at the
+    //     fifth/third above the root) were pulling reads off-key.
+    //  4. Bass weighting: peaks near 110 Hz count up to 3x, tapering
+    //     with distance in octaves; 808/root notes define the key.
+    //  5. sqrt(magnitude) compression + triangular pitch-class split.
+    // Profiles: Krumhansl-Schmuckler kept — Temperley/Kostka-Payne and
+    // a KS/Temperley blend were tested on synthetic progressions and
+    // scored worse (pushed relative-major reads, buried the minor).
+    // Note names use flats (Ab, Eb...) to match Auto-Key's spelling.
     static void estimateKey (const std::vector<float>& samples, AnalysisResult& result)
     {
         constexpr int fftOrder = 12;        // 4096-point FFT, same as prototype
         constexpr int hop = 1024;
         const int fftSize = 1 << fftOrder;
 
-        // Fold all FFT energy into 12 pitch classes (C, C#, D, ...).
-        std::array<double, 12> chroma {};
-        chroma.fill (0.0);
+        struct Peak { double freq; double mag; };
+        std::vector<std::vector<Peak>> frames;
 
         stft (samples, fftOrder, hop, [&] (const float* mag, int numBins)
         {
+            double frameMax = 0.0;
             for (int bin = 0; bin < numBins; ++bin)
+                frameMax = std::max (frameMax, (double) mag[bin]);
+            const double threshold = frameMax * 0.02;
+
+            std::vector<Peak> peaks;
+            for (int bin = 2; bin < numBins - 2; ++bin)
             {
                 const double freq = bin * analysisSampleRate / fftSize;
-                if (freq < 55.0 || freq > 4000.0)
+                if (freq < 40.0 || freq > 4000.0)
                     continue;
-                const int midi = (int) std::lround (69.0 + 12.0 * std::log2 (freq / 440.0));
-                chroma[(size_t) ((midi % 12 + 12) % 12)] += (double) mag[bin] * (double) mag[bin];
+                const double m = mag[bin];
+                if (m <= threshold || m < mag[bin - 1] || m < mag[bin + 1]
+                    || m <= mag[bin - 2] || m <= mag[bin + 2])
+                    continue;
+                // Parabolic interpolation on log magnitude.
+                const double a = std::log ((double) mag[bin - 1] + 1.0e-12);
+                const double b = std::log (m + 1.0e-12);
+                const double c = std::log ((double) mag[bin + 1] + 1.0e-12);
+                const double denom = a - 2.0 * b + c;
+                const double shift = denom != 0.0 ? 0.5 * (a - c) / denom : 0.0;
+                peaks.push_back ({ (bin + shift) * analysisSampleRate / fftSize, m });
             }
+            frames.push_back (std::move (peaks));
         });
+
+        // Tuning offset in cents: weighted histogram of deviation from
+        // the nearest semitone, smoothed, peak bin wins.
+        std::array<double, 10> hist {};
+        hist.fill (0.0);
+        for (const auto& peaks : frames)
+            for (const auto& pk : peaks)
+            {
+                if (pk.freq > 2000.0)
+                    continue;
+                const double midiFloat = 69.0 + 12.0 * std::log2 (pk.freq / 440.0);
+                const double devCents = (midiFloat - std::round (midiFloat)) * 100.0;
+                const int bin = std::min (9, (int) ((devCents + 50.0) / 10.0));
+                hist[(size_t) bin] += std::sqrt (pk.mag);
+            }
+        int bestBin = 0;
+        double bestHist = -1.0;
+        for (int i = 0; i < 10; ++i)
+        {
+            const double smoothed = hist[(size_t) ((i + 9) % 10)] * 0.25
+                                  + hist[(size_t) i] * 0.5
+                                  + hist[(size_t) ((i + 1) % 10)] * 0.25;
+            if (smoothed > bestHist) { bestHist = smoothed; bestBin = i; }
+        }
+        const double tuningCents = -45.0 + 10.0 * bestBin;
+        const double tuningRef = 440.0 * std::pow (2.0, tuningCents / 1200.0);
+
+        std::array<double, 12> chroma {};
+        chroma.fill (0.0);
+
+        for (const auto& peaks : frames)
+        {
+            for (const auto& pk : peaks)
+            {
+                // Harmonic suppression vs stronger fundamentals.
+                double factor = 1.0;
+                for (const auto& other : peaks)
+                {
+                    if (other.mag <= pk.mag || other.freq >= pk.freq)
+                        continue;
+                    const double ratio = pk.freq / other.freq;
+                    const double harmonic = std::round (ratio);
+                    if (harmonic >= 2.0 && harmonic <= 6.0
+                        && std::abs (1200.0 * std::log2 (ratio / harmonic)) < 35.0)
+                        factor = std::min (factor, 0.25);
+                }
+
+                const double bassWeight =
+                    1.0 + 2.0 * std::exp (-0.5 * std::pow (std::log2 (pk.freq / 110.0) / 1.3, 2.0));
+                const double weight = std::sqrt (pk.mag) * bassWeight * factor;
+
+                const double midiFloat = 69.0 + 12.0 * std::log2 (pk.freq / tuningRef);
+                const int lo = (int) std::floor (midiFloat);
+                const double frac = midiFloat - lo;
+                chroma[(size_t) ((lo % 12 + 12) % 12)]       += weight * (1.0 - frac);
+                chroma[(size_t) (((lo + 1) % 12 + 12) % 12)] += weight * frac;
+            }
+        }
 
         const double total = std::accumulate (chroma.begin(), chroma.end(), 0.0);
         if (total <= 0.0)
@@ -268,7 +359,7 @@ private:
         static constexpr std::array<double, 12> minorProfile =
             { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
         static const char* noteNames[12] =
-            { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+            { "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B" };
 
         struct ScoredKey { double score; juce::String name; int root; bool minor; };
         std::vector<ScoredKey> scored;
@@ -277,8 +368,6 @@ private:
             for (int mode = 0; mode < 2; ++mode)
             {
                 const auto& profile = (mode == 0 ? majorProfile : minorProfile);
-                // Rotate the profile so its tonic sits on `root`
-                // (matches numpy's np.roll(profile, root) in the prototype).
                 std::array<double, 12> rotated {};
                 for (int i = 0; i < 12; ++i)
                     rotated[(size_t) i] = profile[(size_t) ((i - root + 12) % 12)];
