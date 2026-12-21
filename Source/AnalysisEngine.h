@@ -44,6 +44,9 @@ struct AnalysisResult
     double bpm = 0.0;
     std::vector<double> bpmCandidates;          // bpm, bpm/2, bpm*2 (40-220)
     juce::String key;                           // e.g. "A minor"
+    juce::String relativeKey;                   // relative major/minor pair, e.g. "C major"
+    double relativeKeyScore = 0.0;
+    double bpmScore = 0.0;                      // chosen tempo score / best score, 0..1
     int rootNote = -1;                          // pitch class 0=C .. 11=B, -1 unknown
     bool isMinor = false;
     VibeInfo vibe;                              // name / similar artists / flow tip
@@ -170,7 +173,8 @@ private:
     //  5. Mild tempo prior favoring trap ranges (~85 and ~140) + ~120.
     //  6. Tie-breaks: prefer 1.5x tempo when it scores >=80% (dotted
     //     interpretation loses), and prefer double tempo in 125-180 when
-    //     it scores >=70% (trap display convention, e.g. 85 -> 170).
+    //     it scores >=60% (true-tempo display, e.g. 70 -> 140, 85 -> 170;
+    //     half-time only wins when it is clearly stronger).
     // Score = (0.35 comb + 0.35 DFT + 0.30 bar, each max-normalized) * prior.
     // Half/double candidates are still reported either way.
     static void estimateBpm (const std::vector<float>& samples, AnalysisResult& result)
@@ -364,7 +368,7 @@ private:
             if (1.5 * bpm <= 200.0 && scoreAt (1.5 * bpm) >= 0.80 * scoreAt (bpm))
                 bpm = localPeak (1.5 * bpm);
             else if (2.0 * bpm >= 125.0 && 2.0 * bpm <= 180.0
-                     && scoreAt (2.0 * bpm) >= 0.70 * scoreAt (bpm))
+                     && scoreAt (2.0 * bpm) >= 0.60 * scoreAt (bpm))
                 bpm = localPeak (2.0 * bpm);
             else
                 break;
@@ -383,6 +387,9 @@ private:
                 bpm += gridStep * 0.5 * (a - c) / denom;
         }
         result.bpm = bpm;
+        result.bpmScore = total[(size_t) bestIdx] > 0.0
+                              ? juce::jlimit (0.0, 1.0, scoreAt (bpm) / total[(size_t) bestIdx])
+                              : 0.0;
 
         // Half/double-time candidates, same as the prototype.
         for (double cand : { result.bpm / 2.0, result.bpm, result.bpm * 2.0 })
@@ -547,6 +554,18 @@ private:
         result.keyScore = scored[0].score;
         result.rootNote = scored[0].root;
         result.isMinor = scored[0].minor;
+        // Relative major/minor pair (Antares-style both-keys display):
+        // minor -> major a minor third up; major -> minor a minor third down.
+        {
+            const int relRoot = result.isMinor ? (result.rootNote + 3) % 12
+                                               : (result.rootNote + 9) % 12;
+            const bool relMinor = ! result.isMinor;
+            result.relativeKey = juce::String (noteNames[relRoot])
+                                 + (relMinor ? " minor" : " major");
+            for (const auto& sk : scored)
+                if (sk.root == relRoot && sk.minor == relMinor)
+                    result.relativeKeyScore = sk.score;
+        }
         for (size_t i = 1; i < std::min<size_t> (3, scored.size()); ++i)
             result.keyAlternates.emplace_back (scored[i].name, scored[i].score);
     }

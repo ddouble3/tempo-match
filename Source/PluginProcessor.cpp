@@ -8,13 +8,15 @@ TempoMatchAudioProcessor::TempoMatchAudioProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
     formatManager.registerBasicFormats();   // wav, aiff, mp3, m4a (where supported), flac, ogg
-
 }
 
 TempoMatchAudioProcessor::~TempoMatchAudioProcessor()
 {
-    if (analysisThread.joinable())
-        analysisThread.join();
+    ++scanGeneration;   // invalidate any running scan/file worker
+    listening.store (false);
+    for (auto& t : workerThreads)
+        if (t.joinable())
+            t.join();
 }
 
 //==============================================================================
@@ -41,9 +43,12 @@ void TempoMatchAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 {
     juce::ScopedNoDenormals noDenormals;
 
-    // Pass-through: we never touch the audio. We only listen.
-    // Mix down to mono and write into the rolling capture ring.
-    // tryEnter so the audio thread never blocks waiting on the UI.
+    // Pass-through: we never touch the audio. And we capture NOTHING
+    // until SCAN is pressed (DEARIS, 2026-12-21) — capture only runs
+    // while a scan is listening.
+    if (! listening.load())
+        return;
+
     const juce::SpinLock::ScopedTryLockType lock (captureLock);
     if (! lock.isLocked() || captureBuffer.empty())
         return;
@@ -51,19 +56,30 @@ void TempoMatchAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const int numChannels = buffer.getNumChannels();
     const int numSamples  = buffer.getNumSamples();
     size_t pos = captureWritePos.load();
+    float peak = 0.0f;
 
     for (int i = 0; i < numSamples; ++i)
     {
         float mono = 0.0f;
         for (int ch = 0; ch < numChannels; ++ch)
             mono += buffer.getSample (ch, i);
-        captureBuffer[pos] = mono / (float) juce::jmax (1, numChannels);
+        mono /= (float) juce::jmax (1, numChannels);
+        peak = juce::jmax (peak, std::abs (mono));
+        captureBuffer[pos] = mono;
         pos = (pos + 1) % captureBuffer.size();
     }
 
     captureWritePos.store (pos);
     captureFilled.store (juce::jmin (captureBuffer.size(),
                                      captureFilled.load() + (size_t) numSamples));
+
+    // Silence tracking for scan auto-stop: anything above ~-54 dB
+    // counts as music still playing.
+    if (peak > 0.002f)
+    {
+        heardAudio.store (true);
+        lastAudioMs.store (juce::Time::currentTimeMillis());
+    }
 }
 
 //==============================================================================
@@ -74,47 +90,160 @@ double TempoMatchAudioProcessor::getCapturedSeconds() const
                : 0.0;
 }
 
+double TempoMatchAudioProcessor::getListeningSeconds() const
+{
+    if (! listening.load())
+        return getCapturedSeconds();
+    return (double) (juce::Time::currentTimeMillis() - scanStartMs.load()) / 1000.0;
+}
+
 dearis::AnalysisResult TempoMatchAudioProcessor::getLastResult() const
 {
     const juce::ScopedLock lock (resultLock);
     return lastResult;
 }
 
-void TempoMatchAudioProcessor::scanCapturedAudio()
+void TempoMatchAudioProcessor::publishResult (const dearis::AnalysisResult& result)
 {
-    if (analyzing.load())
-        return;
+    {
+        const juce::ScopedLock lock (resultLock);
+        lastResult = result;
+    }
+    juce::MessageManager::callAsync ([this] { sendChangeMessage(); });
+}
 
-    // Copy the ring out in chronological order.
+std::vector<float> TempoMatchAudioProcessor::snapshotCapture() const
+{
     std::vector<float> snapshot;
+    const juce::SpinLock::ScopedLockType lock (captureLock);
+    const size_t filled = captureFilled.load();
+    if (filled == 0 || captureBuffer.empty())
+        return snapshot;
+    snapshot.resize (filled);
+    const size_t start = (captureWritePos.load() + captureBuffer.size() - filled)
+                         % captureBuffer.size();
+    for (size_t i = 0; i < filled; ++i)
+        snapshot[i] = captureBuffer[(start + i) % captureBuffer.size()];
+    return snapshot;
+}
+
+//==============================================================================
+// SCAN (DEARIS, 2026-12-21): start listening fresh, analyze
+// progressively, stop when confident+stable / music stops / 30s.
+// Pressing SCAN again restarts from zero (generation bump makes any
+// older worker discard its result).
+void TempoMatchAudioProcessor::startScan()
+{
+    const int generation = ++scanGeneration;
+    analyzing.store (false);
+
     {
         const juce::SpinLock::ScopedLockType lock (captureLock);
-        const size_t filled = captureFilled.load();
-        if (filled == 0 || captureBuffer.empty())
-            return;
-        snapshot.resize (filled);
-        const size_t start = (captureWritePos.load() + captureBuffer.size() - filled)
-                             % captureBuffer.size();
-        for (size_t i = 0; i < filled; ++i)
-            snapshot[i] = captureBuffer[(start + i) % captureBuffer.size()];
+        captureWritePos.store (0);
+        captureFilled.store (0);
+    }
+    heardAudio.store (false);
+    const auto now = juce::Time::currentTimeMillis();
+    scanStartMs.store (now);
+    lastAudioMs.store (now);
+    listening.store (true);
+
+    publishResult (dearis::AnalysisResult {});   // fresh readout
+    workerThreads.emplace_back ([this, generation] { runScanLoop (generation); });
+}
+
+void TempoMatchAudioProcessor::runScanLoop (int generation)
+{
+    constexpr double firstReadSeconds = 8.0;    // enough bars to trust a read
+    constexpr double readEverySeconds = 2.0;
+    constexpr double maxListenSeconds = 30.0;
+    constexpr double silenceStopSeconds = 2.0;
+    constexpr double minFinalSeconds = 3.0;     // shortest usable final read
+    // Confident = key correlation and chosen-tempo score both solid.
+    // Stable = two consecutive confident reads agree (BPM within 2,
+    // same primary key). On DEARIS's 140 E-minor guitar loop the
+    // 8s and 10s reads both land 140.1 / E minor (keyScore ~0.8-0.89),
+    // so a scan stops at ~10s there.
+    constexpr double confidentKeyScore = 0.55;
+    constexpr double confidentBpmScore = 0.70;
+
+    dearis::AnalysisResult previous;
+    bool havePrevious = false;
+    int stableReads = 0;
+    double nextReadAt = firstReadSeconds;
+
+    auto analyzeSnapshot = [this] ()
+    {
+        auto snapshot = snapshotCapture();
+        auto resampled = resampleToAnalysisRate (snapshot, hostSampleRate);
+        return dearis::AnalysisEngine::analyze (resampled, "Live capture");
+    };
+
+    while (generation == scanGeneration.load())
+    {
+        const auto now = juce::Time::currentTimeMillis();
+        const double elapsed = (double) (now - scanStartMs.load()) / 1000.0;
+        const bool musicStopped = heardAudio.load()
+            && (double) (now - lastAudioMs.load()) / 1000.0 >= silenceStopSeconds;
+
+        if (elapsed >= maxListenSeconds || musicStopped)
+        {
+            // Final read on whatever was captured (if usable).
+            if (getCapturedSeconds() >= minFinalSeconds)
+            {
+                auto result = analyzeSnapshot();
+                if (generation == scanGeneration.load() && result.valid)
+                    publishResult (result);
+            }
+            break;
+        }
+
+        if (elapsed >= nextReadAt)
+        {
+            auto result = analyzeSnapshot();
+            if (generation != scanGeneration.load())
+                return;
+            if (result.valid)
+                publishResult (result);   // progressive readout while listening
+
+            const bool confident = result.valid
+                && result.keyScore >= confidentKeyScore
+                && result.bpmScore >= confidentBpmScore;
+            if (confident && havePrevious
+                && std::abs (result.bpm - previous.bpm) <= 2.0
+                && result.key == previous.key)
+            {
+                if (++stableReads >= 2)
+                    break;   // found it
+            }
+            else
+            {
+                stableReads = confident ? 1 : 0;
+            }
+            previous = result;
+            havePrevious = confident;
+            nextReadAt = elapsed + readEverySeconds;
+        }
+
+        std::this_thread::sleep_for (std::chrono::milliseconds (100));
     }
 
-    runAnalysisAsync (std::move (snapshot), hostSampleRate, "Live capture");
+    if (generation == scanGeneration.load())
+    {
+        listening.store (false);
+        juce::MessageManager::callAsync ([this] { sendChangeMessage(); });
+    }
 }
 
 void TempoMatchAudioProcessor::analyzeFile (const juce::File& file)
 {
-    if (analyzing.load())
-        return;
-
-    // Decode on the background thread too — files can be big.
+    // A dropped file analyzes immediately and cancels any scan.
+    const int generation = ++scanGeneration;
+    listening.store (false);
     analyzing.store (true);
     sendChangeMessage();
 
-    if (analysisThread.joinable())
-        analysisThread.join();
-
-    analysisThread = std::thread ([this, file]
+    workerThreads.emplace_back ([this, file, generation]
     {
         std::vector<float> mono;
         double fileSampleRate = 0.0;
@@ -139,38 +268,11 @@ void TempoMatchAudioProcessor::analyzeFile (const juce::File& file)
         auto resampled = resampleToAnalysisRate (mono, fileSampleRate);
         auto result = dearis::AnalysisEngine::analyze (resampled, file.getFileName());
 
+        if (generation == scanGeneration.load())
         {
-            const juce::ScopedLock lock (resultLock);
-            lastResult = result;
+            analyzing.store (false);
+            publishResult (result);
         }
-        analyzing.store (false);
-        juce::MessageManager::callAsync ([this] { sendChangeMessage(); });
-    });
-}
-
-void TempoMatchAudioProcessor::runAnalysisAsync (std::vector<float> monoSamples,
-                                                         double sourceSampleRate,
-                                                         juce::String sourceName)
-{
-    analyzing.store (true);
-    sendChangeMessage();
-
-    if (analysisThread.joinable())
-        analysisThread.join();
-
-    analysisThread = std::thread ([this,
-                                   samples = std::move (monoSamples),
-                                   sourceSampleRate, sourceName]
-    {
-        auto resampled = resampleToAnalysisRate (samples, sourceSampleRate);
-        auto result = dearis::AnalysisEngine::analyze (resampled, sourceName);
-
-        {
-            const juce::ScopedLock lock (resultLock);
-            lastResult = result;
-        }
-        analyzing.store (false);
-        juce::MessageManager::callAsync ([this] { sendChangeMessage(); });
     });
 }
 
@@ -211,6 +313,10 @@ void TempoMatchAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     stream.writeString (result.vibe.flowTip);
     stream.writeBool (true);    // reserved (legacy power slot; always on now)
     stream.writeBool (false);   // reserved (legacy display-mode slot; one size now)
+    stream.writeString (result.relativeKey);
+    stream.writeDouble (result.keyScore);
+    stream.writeDouble (result.bpmScore);
+    stream.writeDouble (result.durationSeconds);
 }
 
 void TempoMatchAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -235,13 +341,29 @@ void TempoMatchAudioProcessor::setStateInformation (const void* data, int sizeIn
         stream.readBool();
     if (stream.getNumBytesRemaining() > 0)   // legacy display-mode slot (ignored; one size)
         stream.readBool();
-    // (Any trailing bytes from older builds are ignored.)
+    if (stream.getNumBytesRemaining() > 0)   // relative key + scores (2026-12-21)
+    {
+        result.relativeKey = stream.readString();
+        result.keyScore = stream.readDouble();
+        result.bpmScore = stream.readDouble();
+        result.durationSeconds = stream.readDouble();
+    }
     result.valid = result.bpm > 0.0 && result.key.isNotEmpty();
-    // Older state has no similar/flow (or an old-style vibe string):
-    // recompute the whole vibe from tempo + mode so the readout is current.
+    // Older state: recompute vibe + relative key so the readout is current.
     if (result.valid && result.vibe.flowTip.isEmpty())
         result.vibe = dearis::AnalysisEngine::vibeInfo (result.bpm,
                                                         result.key.endsWith ("minor"));
+    if (result.valid && result.relativeKey.isEmpty() && result.rootNote >= 0)
+    {
+        static const char* noteNames[12] =
+            { "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B" };
+        const int relRoot = result.isMinor ? (result.rootNote + 3) % 12
+                                           : (result.rootNote + 9) % 12;
+        result.relativeKey = juce::String (noteNames[relRoot])
+                             + (result.isMinor ? " major" : " minor");
+        if (result.keyScore == 0.0)
+            result.keyScore = 1.0;   // restored readout: don't nag PLAY MORE
+    }
 
     const juce::ScopedLock lock (resultLock);
     lastResult = result;

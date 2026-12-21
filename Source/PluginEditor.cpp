@@ -136,14 +136,13 @@ ScanButtonLookAndFeel scanLookAndFeel;
 // detached in the corner).
 // Math is exact — inner area is 424x204 (18px padding all round):
 // width  424 = 190 (ring column) + 16 (gap) + 218 (right column)
-// height 204 = 28 (logo row) + 10 + 52 (key pill) + 6
-//              + 15 (key caption) + 16 + 15 (status) + 12 + 50 (SCAN)
-// Ring is 150x150 centred in its 190x204 column, so nothing floats
-// and there is no empty gap.
+// height 204 = 28 (logo) + 6 + 46 (key pill) + 4 + 13 (key caption)
+//              + 2 + 18 (relative key) + 8 + 15 (status) + 14 + 50 (SCAN)
+// Left: 150 ring + 6 + 18 HALF line, centred as a group in 204.
 struct Layout
 {
-    juce::Rectangle<int> logo, ring, bpmCaption, bpm,
-                         keyCaption, key, status, scan;
+    juce::Rectangle<int> logo, ring, bpmCaption, bpm, half,
+                         keyCaption, key, relativeKey, status, scan;
 };
 
 Layout computeLayout (juce::Rectangle<int> bounds)
@@ -151,10 +150,12 @@ Layout computeLayout (juce::Rectangle<int> bounds)
     Layout l;
     auto area = bounds.reduced (18, 18);
 
-    // Left: BPM ring, centred in its column.
+    // Left: BPM ring + HALF line under it, centred as a group.
     auto leftColumn = area.removeFromLeft (190);
     constexpr int ringSize = 150;
-    l.ring = leftColumn.withSizeKeepingCentre (ringSize, ringSize);
+    const int groupTop = leftColumn.getY() + (leftColumn.getHeight() - (ringSize + 6 + 18)) / 2;
+    l.ring = { leftColumn.getCentreX() - ringSize / 2, groupTop, ringSize, ringSize };
+    l.half = { leftColumn.getX(), groupTop + ringSize + 6, leftColumn.getWidth(), 18 };
     // BPM caption + number sit inside the ring.
     auto ringInner = l.ring.reduced (22);
     l.bpmCaption = ringInner.removeFromTop (40).withTrimmedTop (22);
@@ -166,13 +167,15 @@ Layout computeLayout (juce::Rectangle<int> bounds)
     // key/status/SCAN), then KEY caption below the pill, status, SCAN.
     auto logoRow = area.removeFromTop (28);
     l.logo = logoRow.withSizeKeepingCentre (28, 28);
-    area.removeFromTop (10);
-    l.key        = area.removeFromTop (52);
     area.removeFromTop (6);
-    l.keyCaption = area.removeFromTop (15);
-    area.removeFromTop (16);
-    l.status     = area.removeFromTop (15);
-    area.removeFromTop (12);
+    l.key         = area.removeFromTop (46);
+    area.removeFromTop (4);
+    l.keyCaption  = area.removeFromTop (13);
+    area.removeFromTop (2);
+    l.relativeKey = area.removeFromTop (18);
+    area.removeFromTop (8);
+    l.status      = area.removeFromTop (15);
+    area.removeFromTop (14);
     l.scan       = area.removeFromTop (50);
     return l;
 }
@@ -201,8 +204,10 @@ TempoMatchAudioProcessorEditor::TempoMatchAudioProcessorEditor (
 
     setupLabel (bpmCaptionLabel, 11.0f, true,  palette.textSecondary);
     setupLabel (bpmLabel,        52.0f, true,  palette.textPrimary);
+    setupLabel (halfLabel,       12.0f, true,  palette.textSecondary);
     setupLabel (keyCaptionLabel, 11.0f, true,  palette.textSecondary);
-    setupLabel (keyLabel,        40.0f, true,  palette.textPrimary);
+    setupLabel (keyLabel,        34.0f, true,  palette.textPrimary);
+    setupLabel (relativeKeyLabel, 16.0f, true, palette.textSecondary);
     setupLabel (statusLabel,     11.0f, false, palette.textSecondary);
     keyLabel.setMinimumHorizontalScale (0.6f);     // low-confidence prompt fits
     statusLabel.setMinimumHorizontalScale (0.7f);  // long filenames stay one line
@@ -211,15 +216,15 @@ TempoMatchAudioProcessorEditor::TempoMatchAudioProcessorEditor (
     bpmLabel.setText ("--", juce::dontSendNotification);
     keyCaptionLabel.setText (caps ("Key"), juce::dontSendNotification);
     keyLabel.setText ("--", juce::dontSendNotification);
-    statusLabel.setText (caps ("Drag a beat here, or play it and hit SCAN"),
+    statusLabel.setText (caps ("Play the beat, then hit SCAN"),
                          juce::dontSendNotification);
 
     scanButton.setLookAndFeel (&scanLookAndFeel);
-    scanButton.onClick = [this] { processor.scanCapturedAudio(); };
+    scanButton.onClick = [this] { processor.startScan(); };
     addAndMakeVisible (scanButton);
 
     processor.addChangeListener (this);
-    startTimerHz (2);   // appearance check + captured-seconds readout
+    startTimerHz (10);  // listening seconds + appearance check
     refreshFromResult();
     setSize (460, 240);
 }
@@ -246,7 +251,8 @@ void TempoMatchAudioProcessorEditor::applyPalette()
     // repaint covers the rest. Layout is untouched.
     for (auto* label : { &bpmLabel, &keyLabel })
         label->setColour (juce::Label::textColourId, palette.textPrimary);
-    for (auto* label : { &bpmCaptionLabel, &keyCaptionLabel, &statusLabel })
+    for (auto* label : { &bpmCaptionLabel, &halfLabel, &keyCaptionLabel,
+                         &relativeKeyLabel, &statusLabel })
         label->setColour (juce::Label::textColourId, palette.textSecondary);
 
     scanButton.repaint();
@@ -366,8 +372,10 @@ void TempoMatchAudioProcessorEditor::resized()
     const auto layout = computeLayout (getLocalBounds());
     bpmCaptionLabel.setBounds (layout.bpmCaption);
     bpmLabel.setBounds        (layout.bpm);
+    halfLabel.setBounds       (layout.half);
     keyCaptionLabel.setBounds (layout.keyCaption);
     keyLabel.setBounds        (layout.key);
+    relativeKeyLabel.setBounds (layout.relativeKey);
     statusLabel.setBounds     (layout.status);
     scanButton.setBounds      (layout.scan);
 }
@@ -383,7 +391,7 @@ void TempoMatchAudioProcessorEditor::timerCallback()
 {
     // Follow system light/dark switches while the window is open
     // (checked every ~2s; the timer runs at 2Hz).
-    if (++themeCheckCounter >= 4)
+    if (++themeCheckCounter >= 20)   // 10Hz timer -> every ~2s
     {
         themeCheckCounter = 0;
         const bool nowLight = systemPrefersLightMode();
@@ -394,43 +402,61 @@ void TempoMatchAudioProcessorEditor::timerCallback()
         }
     }
 
-    if (! processor.isAnalyzing() && ! processor.getLastResult().valid)
-    {
-        const double secs = processor.getCapturedSeconds();
-        statusLabel.setText (caps (
-            secs > 1.0
-                ? "Captured " + juce::String (secs, 0) + "s - hit SCAN"
-                : "Drag a beat here, or play it and hit SCAN"),
-            juce::dontSendNotification);
-    }
+    if (processor.isListening())
+        statusLabel.setText (caps ("Listening... "
+                                   + juce::String (processor.getListeningSeconds(), 0)
+                                   + "s"),
+                             juce::dontSendNotification);
 }
 
 void TempoMatchAudioProcessorEditor::refreshFromResult()
 {
-    const bool busy = processor.isAnalyzing();
-    scanButton.setEnabled (! busy);   // always on: only disabled while analyzing
-    scanButton.setButtonText (caps (busy ? "Analyzing..." : "Scan"));
+    const bool listening = processor.isListening();
+    const bool fileBusy = processor.isAnalyzing();
+    // SCAN always works: pressing it (again) starts a fresh listen.
+    scanButton.setEnabled (true);
+    scanButton.setButtonText (caps (listening ? "Scan again"
+                                    : fileBusy ? "Analyzing..." : "Scan"));
 
     const auto result = processor.getLastResult();
     if (! result.valid)
+    {
+        bpmLabel.setText ("--", juce::dontSendNotification);
+        halfLabel.setText ("", juce::dontSendNotification);
+        keyLabel.setText ("--", juce::dontSendNotification);
+        relativeKeyLabel.setText ("", juce::dontSendNotification);
+        if (! listening && ! fileBusy)
+            statusLabel.setText (caps ("Play the beat, then hit SCAN"),
+                                 juce::dontSendNotification);
         return;
+    }
 
+    // True BPM big, half-time small under the ring.
     bpmLabel.setText (juce::String (juce::roundToInt (result.bpm)),
                       juce::dontSendNotification);
+    halfLabel.setText (caps ("Half "
+                             + juce::String (juce::roundToInt (result.bpm / 2.0))),
+                       juce::dontSendNotification);
 
     // Very low key confidence: don't present a guess as fact — ask for
     // more audio instead. BPM still shows. The prompt sits in the same
     // pill at a smaller size so it fits on one line.
     const bool keyUnsure = result.keyScore < 0.45;
-    keyLabel.setFont (juce::Font (juce::FontOptions (keyUnsure ? 18.0f : 40.0f,
+    keyLabel.setFont (juce::Font (juce::FontOptions (keyUnsure ? 18.0f : 34.0f,
                                                      juce::Font::bold)));
     keyLabel.setText (caps (keyUnsure ? "Play more of the beat" : result.key),
                       juce::dontSendNotification);
+    // Both keys, Antares-style: primary in the pill, relative small under.
+    relativeKeyLabel.setText (caps (keyUnsure || result.relativeKey.isEmpty()
+                                       ? juce::String()
+                                       : "/ " + result.relativeKey),
+                              juce::dontSendNotification);
 
-    statusLabel.setText (caps (result.sourceName + "  -  "
-                               + juce::String (result.durationSeconds, 0)
-                               + "s analyzed"),
-                         juce::dontSendNotification);
+    if (! listening)
+        statusLabel.setText (caps (result.sourceName + "  -  "
+                                   + juce::String (result.durationSeconds, 0)
+                                   + "s analyzed"),
+                             juce::dontSendNotification);
 }
 
 //==============================================================================

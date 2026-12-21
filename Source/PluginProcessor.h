@@ -5,9 +5,12 @@
 //
 // The "engine room" of the plugin. It:
 //   * passes audio through untouched (this is an analyzer, not an effect),
-//   * keeps a rolling ~30 second mono capture of whatever plays through it,
-//   * runs BPM/key analysis on a background thread when asked (Scan button
-//     or a dropped file), then tells the editor via ChangeBroadcaster.
+//   * captures NOTHING until SCAN is pressed (DEARIS, 2026-12-21):
+//     SCAN starts listening, analyzes progressively every ~2s once
+//     ~8s is captured, and stops when BPM+key are confident and
+//     stable across two reads, when the music stops (~2s silence),
+//     or at 30s max. SCAN again = fresh capture. Dropped files
+//     analyze immediately.
 //==============================================================================
 
 #include <JuceHeader.h>
@@ -49,19 +52,21 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     // Always on, one fixed size (DEARIS, 2026-12-20): no power/bypass,
-    // no display modes. It always captures, SCAN and drag-and-drop
-    // always work, audio passes through.
+    // no display modes. Audio passes through; capture only runs
+    // while a scan is listening.
 
     //==========================================================================
     // Called from the editor (message thread).
-    void scanCapturedAudio();                       // analyze the rolling capture
+    void startScan();                               // listen + progressive analyze
     void analyzeFile (const juce::File& file);      // decode + analyze a file
-    bool isAnalyzing() const { return analyzing.load(); }
+    bool isAnalyzing() const { return analyzing.load(); }   // file analysis
+    bool isListening() const { return listening.load(); }   // scan capture running
     dearis::AnalysisResult getLastResult() const;   // thread-safe copy
     double getCapturedSeconds() const;
+    double getListeningSeconds() const;             // elapsed scan time
 
 private:
-    // Rolling mono capture (audio thread writes, message thread reads).
+    // Mono capture, only while listening (audio thread writes).
     static constexpr double maxCaptureSeconds = 30.0;
     std::vector<float> captureBuffer;
     std::atomic<size_t> captureWritePos { 0 };
@@ -69,17 +74,25 @@ private:
     double hostSampleRate = 44100.0;
     juce::SpinLock captureLock;
 
+    // Scan state. scanGeneration invalidates older scan/file workers
+    // when SCAN is pressed again or a file is dropped.
+    std::atomic<bool> listening { false };
+    std::atomic<bool> heardAudio { false };
+    std::atomic<juce::int64> scanStartMs { 0 };
+    std::atomic<juce::int64> lastAudioMs { 0 };
+    std::atomic<int> scanGeneration { 0 };
+
     // Analysis state.
     std::atomic<bool> analyzing { false };
-    std::thread analysisThread;
+    std::vector<std::thread> workerThreads;
     mutable juce::CriticalSection resultLock;
     dearis::AnalysisResult lastResult;
 
     juce::AudioFormatManager formatManager;
 
-    void runAnalysisAsync (std::vector<float> monoSamples,
-                           double sourceSampleRate,
-                           juce::String sourceName);
+    void runScanLoop (int generation);
+    std::vector<float> snapshotCapture() const;
+    void publishResult (const dearis::AnalysisResult& result);
     static std::vector<float> resampleToAnalysisRate (const std::vector<float>& in,
                                                       double sourceSampleRate);
 

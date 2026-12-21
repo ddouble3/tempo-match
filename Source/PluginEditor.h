@@ -5,8 +5,9 @@
 //
 // Bare-minimum design (DEARIS, 2026-12-20): one fixed 460x240
 // horizontal window. Green BPM ring on the left; right column holds
-// the KEY readout inside a green-outlined pill (KEY caption small
-// below it), tiny status line, and system-blue pill SCAN
+// the KEY readout inside a green-outlined pill (relative major/minor
+// pair small below it, Antares-style), tiny status line, and
+// system-blue pill SCAN. True BPM big in the ring, HALF small under it.
 // button; ring-TM logo centred over KEY in the right column, inside
 // the padding on the same axis as the readout. That's it —
 // no mode toggle, no
@@ -45,7 +46,7 @@ public:
     void filesDropped (const juce::StringArray& files, int, int) override;
 
 private:
-    void timerCallback() override;   // appearance check + captured-seconds
+    void timerCallback() override;   // appearance check + listening seconds
     void refreshFromResult();
     void updatePalette();            // dark/light -> active palette
     void applyPalette();             // label colours after a palette swap
@@ -56,9 +57,11 @@ private:
     TempoMatchAudioProcessor& processor;
 
     juce::Label bpmCaptionLabel;  // "BPM" inside the ring
-    juce::Label bpmLabel;         // big number inside the ring
+    juce::Label bpmLabel;         // big true BPM inside the ring
+    juce::Label halfLabel;        // "HALF 70" small under the ring
     juce::Label keyCaptionLabel;  // "KEY"
-    juce::Label keyLabel;         // big key (or PLAY MORE OF THE BEAT)
+    juce::Label keyLabel;         // big primary key (or PLAY MORE OF THE BEAT)
+    juce::Label relativeKeyLabel; // "/ G MAJOR" small under the pill
     juce::Label statusLabel;      // tiny hint / captured / analyzed line
     juce::TextButton scanButton { "SCAN" };
 
