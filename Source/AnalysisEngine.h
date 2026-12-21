@@ -6,9 +6,8 @@
 // The BPM + key detection math, ported 1:1 from the Python prototype
 // (../../analyze_beat.py). Header-only so it's easy to read in one place.
 //
-// BPM:  spectral-flux onset envelope -> autocorrelation over 50-200 BPM,
-//       weighted by a log-normal prior centered at 120 BPM, with parabolic
-//       interpolation for sub-frame precision.
+// BPM:  multi-band onset envelope -> comb-autocorrelation + harmonic-DFT
+//       scoring over 50-200 BPM, triplet/octave tie-breaks (see estimateBpm).
 // Key:  spectral peaks -> tuning-corrected, bass-weighted, harmonic-
 //       suppressed chroma vs Krumhansl-Schmuckler profiles (see estimateKey).
 // Vibe: a rough guess from tempo band + major/minor (ported from
@@ -149,79 +148,210 @@ private:
     }
 
     //==========================================================================
+    // BPM v2 (2026-12-20): fixes the 113-for-170 failure, where a dotted
+    // melody spacing (1.5 beats) won the plain autocorrelation peak.
+    //  1. Multi-band onset envelope: low (<250 Hz, kick/808) weighted 1.6,
+    //     mid 1.0, high (>=4 kHz, hats) 0.6, each sqrt-compressed and
+    //     RMS-normalized so hat subdivisions/rolls can't outvote the kick.
+    //  2. Comb scoring: autocorrelation summed at lag, 2/3/4x lag
+    //     (1/sqrt(k) weights), unbiased-normalized.
+    //  3. Harmonic DFT scoring: onset-envelope spectrum summed at the
+    //     candidate tempo and its 2/3/4x harmonics. A dotted-note spacing
+    //     is not a harmonic of the bar, so it scores weakly here.
+    //  4. Mild tempo prior favoring trap ranges (~85 and ~140) + ~120.
+    //  5. Tie-breaks: prefer 1.5x tempo when it scores >=80% (dotted
+    //     interpretation loses), and prefer double tempo in 125-180 when
+    //     it scores >=70% (trap display convention, e.g. 85 -> 170).
+    // Half/double candidates are still reported either way.
     static void estimateBpm (const std::vector<float>& samples, AnalysisResult& result)
     {
         constexpr int fftOrder = 11;        // 2048-point FFT, same as prototype
         constexpr int hop = 256;
         const double hopSeconds = hop / analysisSampleRate;
+        const int fftSize = 1 << fftOrder;
 
-        // 1) Spectral-flux onset envelope: how much the spectrum grows
-        //    frame to frame. Kicks/hats/snares show up as spikes.
-        std::vector<float> flux;
+        // 1) Multi-band spectral-flux onset envelope.
+        std::array<std::vector<float>, 3> bandFlux;
         std::vector<float> prevMag;
         stft (samples, fftOrder, hop, [&] (const float* mag, int numBins)
         {
             if (! prevMag.empty())
             {
-                double sum = 0.0;
+                std::array<double, 3> sum { 0.0, 0.0, 0.0 };
                 for (int i = 0; i < numBins; ++i)
-                    sum += std::max (0.0f, mag[i] - prevMag[(size_t) i]);
-                flux.push_back ((float) sum);
+                {
+                    const double freq = i * analysisSampleRate / fftSize;
+                    const int band = freq < 250.0 ? 0 : (freq < 4000.0 ? 1 : 2);
+                    sum[(size_t) band] += std::max (0.0f, mag[i] - prevMag[(size_t) i]);
+                }
+                for (int b = 0; b < 3; ++b)
+                    bandFlux[(size_t) b].push_back ((float) std::sqrt (sum[(size_t) b]));
             }
             prevMag.assign (mag, mag + numBins);
         });
 
-        if (flux.size() < 16)
+        const size_t numFrames = bandFlux[0].size();
+        if (numFrames < 16)
             return;
 
-        const double mean = std::accumulate (flux.begin(), flux.end(), 0.0) / (double) flux.size();
-        for (auto& v : flux) v -= (float) mean;
+        static constexpr std::array<double, 3> bandWeights { 1.6, 1.0, 0.6 };
+        std::vector<double> env (numFrames, 0.0);
+        for (int b = 0; b < 3; ++b)
+        {
+            double rms = 0.0;
+            for (float v : bandFlux[(size_t) b]) rms += (double) v * v;
+            rms = std::sqrt (rms / (double) numFrames) + 1.0e-9;
+            for (size_t i = 0; i < numFrames; ++i)
+                env[i] += bandWeights[(size_t) b] * bandFlux[(size_t) b][i] / rms;
+        }
 
-        // 2) Autocorrelate over the lag range that means 50-200 BPM.
-        //    A periodic beat lines up with itself at the beat period.
-        const int minLag = (int) std::floor ((60.0 / 200.0) / hopSeconds);
-        const int maxLag = (int) std::ceil  ((60.0 / 50.0)  / hopSeconds);
+        // Remove slow swells: subtract ~1 s centered moving average
+        // (zero-padded edges, same as the prototype).
+        const int maLen = (int) std::round (1.0 / hopSeconds);
+        std::vector<double> prefix (numFrames + 1, 0.0);
+        for (size_t i = 0; i < numFrames; ++i)
+            prefix[i + 1] = prefix[i] + env[i];
+        for (size_t i = 0; i < numFrames; ++i)
+        {
+            const long lo = (long) i - maLen / 2;
+            const long hi = lo + maLen;
+            const long clo = std::max<long> (0, lo);
+            const long chi = std::min<long> ((long) numFrames, hi);
+            env[i] -= (prefix[(size_t) chi] - prefix[(size_t) clo]) / maLen;
+        }
 
-        double bestScore = -1.0e30;
-        int bestLag = minLag;
-        std::vector<double> corr ((size_t) maxLag + 2, 0.0);
+        const double mean = std::accumulate (env.begin(), env.end(), 0.0) / (double) numFrames;
+        for (auto& v : env) v -= mean;
 
-        for (int lag = std::max (1, minLag - 1); lag <= maxLag + 1 && lag < (int) flux.size(); ++lag)
+        // 2) Unbiased normalized autocorrelation, out to the 4x lag of
+        //    the slowest candidate (50 BPM).
+        const int maxLag = std::min<int> ((int) numFrames - 1,
+                                          (int) std::ceil (4.0 * 60.0 / 50.0 / hopSeconds) + 2);
+        std::vector<double> r ((size_t) maxLag + 1, 0.0);
+        for (int lag = 0; lag <= maxLag; ++lag)
         {
             double sum = 0.0;
-            for (size_t i = 0; i + (size_t) lag < flux.size(); ++i)
-                sum += (double) flux[i] * (double) flux[i + (size_t) lag];
-            corr[(size_t) lag] = sum;
+            for (size_t i = 0; i + (size_t) lag < numFrames; ++i)
+                sum += env[i] * env[i + (size_t) lag];
+            r[(size_t) lag] = sum / std::max (1, (int) numFrames - lag);
+        }
+        if (r[0] <= 0.0)
+            return;
+        for (auto& v : r) v /= r[0];
 
-            if (lag < minLag || lag > maxLag)
-                continue;
+        auto interp = [] (const std::vector<double>& xs, double x)
+        {
+            if (x <= 0.0) return xs.front();
+            if (x >= (double) xs.size() - 1.0) return xs.back();
+            const size_t i = (size_t) x;
+            const double frac = x - (double) i;
+            return xs[i] * (1.0 - frac) + xs[i + 1] * frac;
+        };
 
-            // Log-normal prior centered at 120 BPM: prefer "normal" tempos
-            // when a half/double-time reading scores almost as well.
-            const double bpm = 60.0 / (lag * hopSeconds);
-            const double prior = std::exp (-0.5 * std::pow (std::log2 (bpm / 120.0) / 0.9, 2.0));
-            const double score = sum * prior;
+        // 3) Harmonic DFT of the onset envelope (Hann window, zero-padded).
+        int dftOrder = 15;
+        while ((1 << dftOrder) < 2 * (int) numFrames) ++dftOrder;
+        const int dftSize = 1 << dftOrder;
+        std::vector<float> dftBuffer ((size_t) dftSize * 2, 0.0f);
+        for (size_t i = 0; i < numFrames; ++i)
+        {
+            const double win = 0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi
+                                                     * (double) i / (double) (numFrames - 1));
+            dftBuffer[i] = (float) (env[i] * win);
+        }
+        juce::dsp::FFT dft (dftOrder);
+        dft.performFrequencyOnlyForwardTransform (dftBuffer.data());
+        const int numSpecBins = dftSize / 2 + 1;
+        std::vector<double> spec ((size_t) numSpecBins);
+        for (int i = 0; i < numSpecBins; ++i)
+            spec[(size_t) i] = dftBuffer[(size_t) i];
+        const double specBinHz = (1.0 / hopSeconds) / dftSize;
 
-            if (score > bestScore)
-            {
-                bestScore = score;
-                bestLag = lag;
-            }
+        // 4) Score every candidate tempo on a 50-200 BPM grid.
+        constexpr double gridLo = 50.0, gridStep = 0.25;
+        constexpr int gridCount = 601;              // 50.00 .. 200.00
+        std::vector<double> comb (gridCount), dftScore (gridCount), total (gridCount);
+        double combMax = 0.0, dftMax = 0.0;
+        for (int g = 0; g < gridCount; ++g)
+        {
+            const double bpm = gridLo + g * gridStep;
+            const double lag = 60.0 / bpm / hopSeconds;
+            double c = 0.0;
+            for (int k = 1; k <= 4; ++k)
+                c += interp (r, k * lag) / std::sqrt ((double) k);
+            comb[(size_t) g] = c;
+            combMax = std::max (combMax, c);
+
+            double d = 0.0;
+            for (int h = 1; h <= 4; ++h)
+                d += interp (spec, h * bpm / 60.0 / specBinHz) / std::sqrt ((double) h);
+            dftScore[(size_t) g] = d;
+            dftMax = std::max (dftMax, d);
+        }
+        if (combMax <= 0.0 || dftMax <= 0.0)
+            return;
+
+        auto prior = [] (double bpm, double center, double sigma)
+        {
+            return std::exp (-0.5 * std::pow (std::log2 (bpm / center) / sigma, 2.0));
+        };
+        int bestIdx = 0;
+        for (int g = 0; g < gridCount; ++g)
+        {
+            const double bpm = gridLo + g * gridStep;
+            const double p = 0.8 + 0.2 * std::max ({ prior (bpm, 140.0, 0.45),
+                                                     prior (bpm, 85.0, 0.45),
+                                                     prior (bpm, 120.0, 0.6) });
+            total[(size_t) g] = (0.55 * comb[(size_t) g] / combMax
+                                 + 0.45 * dftScore[(size_t) g] / dftMax) * p;
+            if (total[(size_t) g] > total[(size_t) bestIdx])
+                bestIdx = g;
         }
 
-        // 3) Parabolic interpolation around the peak for sub-frame precision.
-        double lag = (double) bestLag;
-        if (bestLag > 0 && bestLag + 1 < (int) corr.size())
+        auto scoreAt = [&] (double bpm)
         {
-            const double a = corr[(size_t) bestLag - 1];
-            const double b = corr[(size_t) bestLag];
-            const double c = corr[(size_t) bestLag + 1];
+            return interp (total, (bpm - gridLo) / gridStep);
+        };
+        auto localPeak = [&] (double bpm)
+        {
+            int idx = (int) std::round ((bpm - gridLo) / gridStep);
+            idx = std::max (0, std::min (gridCount - 1, idx));
+            for (int g = 0; g < gridCount; ++g)
+            {
+                const double cand = gridLo + g * gridStep;
+                if (cand >= bpm * 0.98 && cand <= bpm * 1.02
+                    && total[(size_t) g] > total[(size_t) idx])
+                    idx = g;
+            }
+            return gridLo + idx * gridStep;
+        };
+
+        // 5) Triplet / octave tie-breaks.
+        double bpm = gridLo + bestIdx * gridStep;
+        for (int iter = 0; iter < 4; ++iter)
+        {
+            if (1.5 * bpm <= 200.0 && scoreAt (1.5 * bpm) >= 0.80 * scoreAt (bpm))
+                bpm = localPeak (1.5 * bpm);
+            else if (2.0 * bpm >= 125.0 && 2.0 * bpm <= 180.0
+                     && scoreAt (2.0 * bpm) >= 0.70 * scoreAt (bpm))
+                bpm = localPeak (2.0 * bpm);
+            else
+                break;
+        }
+
+        // Parabolic interpolation on the score grid for sub-grid precision.
+        const int i = std::max (0, std::min (gridCount - 1,
+                                             (int) std::round ((bpm - gridLo) / gridStep)));
+        if (i > 0 && i < gridCount - 1)
+        {
+            const double a = total[(size_t) i - 1];
+            const double b = total[(size_t) i];
+            const double c = total[(size_t) i + 1];
             const double denom = a - 2.0 * b + c;
             if (denom != 0.0)
-                lag = bestLag + 0.5 * (a - c) / denom;
+                bpm += gridStep * 0.5 * (a - c) / denom;
         }
-
-        result.bpm = 60.0 / (lag * hopSeconds);
+        result.bpm = bpm;
 
         // Half/double-time candidates, same as the prototype.
         for (double cand : { result.bpm / 2.0, result.bpm, result.bpm * 2.0 })

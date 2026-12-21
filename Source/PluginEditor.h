@@ -5,7 +5,7 @@
 //
 // Final locked design (DEARIS, 2026-12-20): Apple-clean vertical layout.
 // Graphite gradient, green activity ring around the BPM, waveform bars,
-// frosted key card with the vibe + similar artists + flow tip inside it,
+// frosted key card with the also-close alternates inside it,
 // dashed drag-and-drop zone, system-blue pill SCAN button. ALL text is
 // ALL CAPS. No piano strip, no phone frame. Follows the system
 // appearance: dark mode is the locked graphite design; light mode swaps
@@ -15,7 +15,7 @@
 // both same size, nothing on the right) with an Apple-style COMPACT | FULL
 // segmented control beside it. Title + subtitle small at the very bottom.
 // FULL is 300x560 (everything); COMPACT is 220x400 (ring BPM, key,
-// also-close alternate key in place of the vibe name, SCAN). Mode
+// also-close alternate key under the key, SCAN). Mode
 // persists in saved state; default FULL.
 // Listens to the processor for finished analyses.
 //==============================================================================
@@ -85,11 +85,8 @@ private:
     juce::Label bpmDetailLabel;   // half/double-time candidates
     juce::Label keyCaptionLabel;  // "KEY"
     juce::Label keyLabel;         // big key
-    juce::Label keyDetailLabel;   // alternates with scores
-    juce::Label vibeCaptionLabel; // "VIBE"
-    juce::Label vibeLabel;        // FULL: vibe name (green); COMPACT: also-close key (grey)
-    juce::Label similarLabel;     // "SIMILAR TO ..."
-    juce::Label flowLabel;        // how to rap/sing on it
+    juce::Label keyDetailLabel;   // also-close alternates (names only)
+    juce::Label alsoCloseLabel;   // COMPACT only: also-close key (grey)
     juce::Label statusLabel;      // source / captured seconds / hints
     juce::TextButton scanButton { "SCAN" };
     PowerButton powerButton;

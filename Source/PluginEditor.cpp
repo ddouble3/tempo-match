@@ -16,10 +16,9 @@ struct Palette
     juce::Colour backgroundBottom;
     juce::Colour panel;            // frosted card / segmented track
     juce::Colour panelBorder;      // frosted card edge
-    juce::Colour divider;          // hairline inside the key card
     juce::Colour textPrimary;
     juce::Colour textSecondary;    // captions, alternates, hints
-    juce::Colour accent;           // green: ring, bars, vibe, power
+    juce::Colour accent;           // green: ring, bars, power
     juce::Colour accentDim;        // power button off, idle waveform bars
     juce::Colour ringTrack;        // unfilled part of the BPM ring
     juce::Colour logoTrack;        // unfilled part of the logo ring
@@ -36,7 +35,6 @@ const Palette darkPalette
     juce::Colour (0xff1c1c1e),  // graphite gradient, bottom
     juce::Colour (0x14ffffff),  // frosted card: white at ~8%
     juce::Colour (0x1affffff),  // frosted card edge: white at ~10%
-    juce::Colour (0x1affffff),  // divider
     juce::Colour (0xffffffff),  // white readouts
     juce::Colour (0xff98989d),  // secondary text
     juce::Colour (0xff30d158),  // Apple green
@@ -56,7 +54,6 @@ const Palette lightPalette
     juce::Colour (0xfff2f2f7),  // system grey gradient, bottom
     juce::Colour (0x14787880),  // frosted card: grey at ~8%
     juce::Colour (0x14000000),  // frosted card edge: black at ~8%
-    juce::Colour (0x14000000),  // divider
     juce::Colour (0xff1c1c1e),  // near-black readouts
     juce::Colour (0xff6e6e73),  // secondary text
     juce::Colour (0xff248a3d),  // darker green, still pops on white
@@ -76,7 +73,7 @@ Palette palette = darkPalette;
 
 // Power OFF look (DEARIS, 2026-12-20, final correction): ONLY the BPM
 // ring fill (and its glow) goes dull grey. Everything else keeps full
-// colour — logo arc green, vibe green, waveform green, SCAN blue. The
+// colour — logo arc green, waveform green, SCAN blue. The
 // power button itself is grey when off; that's the indicator.
 juce::Colour dullRingColour()
 {
@@ -169,8 +166,8 @@ struct Layout
 {
     juce::Rectangle<int> header, power, logo, title, subtitle, segmented,
                          ring, bpmCaption, bpm, bpmDetail,
-                         waveform, keyCard, keyCaption, key, keyDetail, divider,
-                         vibeCaption, vibe, similar, flow, dragZone, status, scan;
+                         waveform, keyCard, keyCaption, key, keyDetail,
+                         alsoClose, dragZone, status, scan;
 };
 
 Layout computeLayout (juce::Rectangle<int> bounds, bool compact)
@@ -208,14 +205,12 @@ Layout computeLayout (juce::Rectangle<int> bounds, bool compact)
     if (compact)
     {
         // Essentials only: key + also-close alternate, status, SCAN. No
-        // waveform, vibe, similar-to, flow tip, or drag zone (drops still
-        // work anywhere on the window). The also-close line takes the
-        // vibe name's exact slot (l.vibe) in COMPACT.
+        // waveform or drag zone (drops still work anywhere on the window).
         area.removeFromTop (18);
-        l.keyCaption  = area.removeFromTop (13);
-        l.key         = area.removeFromTop (30);
-        l.vibeCaption = area.removeFromTop (12);
-        l.vibe        = area.removeFromTop (19);
+        l.keyCaption = area.removeFromTop (13);
+        l.key        = area.removeFromTop (30);
+        area.removeFromTop (12);
+        l.alsoClose  = area.removeFromTop (19);
         area.removeFromTop (12);
         l.status = area.removeFromTop (15);
         area.removeFromTop (6);
@@ -228,19 +223,18 @@ Layout computeLayout (juce::Rectangle<int> bounds, bool compact)
     }
 
     area.removeFromTop (6);
-    l.waveform = area.removeFromTop (28).reduced (10, 1);
-    l.keyCard  = area.removeFromTop (160);
-    auto cardInner = l.keyCard.reduced (14, 8);
-    l.keyCaption  = cardInner.removeFromTop (14);
-    l.key         = cardInner.removeFromTop (34);
-    l.keyDetail   = cardInner.removeFromTop (15);
-    l.divider     = cardInner.removeFromTop (8).withTrimmedTop (3);
-    l.vibeCaption = cardInner.removeFromTop (13);
-    l.vibe        = cardInner.removeFromTop (20);
-    l.similar     = cardInner.removeFromTop (15);
-    l.flow        = cardInner.removeFromTop (25);
+    l.waveform = area.removeFromTop (36).reduced (10, 1);
+    l.keyCard  = area.removeFromTop (144);
+    // Key block centred in the card with breathing room around it.
+    auto cardInner = l.keyCard.reduced (14, 0)
+                              .withSizeKeepingCentre (l.keyCard.getWidth() - 28, 89);
+    l.keyCaption = cardInner.removeFromTop (15);
+    cardInner.removeFromTop (6);
+    l.key        = cardInner.removeFromTop (46);
+    cardInner.removeFromTop (6);
+    l.keyDetail  = cardInner.removeFromTop (16);
     area.removeFromTop (8);
-    l.dragZone = area.removeFromTop (42);
+    l.dragZone = area.removeFromTop (50);
     l.status   = l.dragZone.reduced (8, 2);
     area.removeFromTop (8);
     l.scan = area.removeFromTop (44);
@@ -352,13 +346,10 @@ TempoMatchAudioProcessorEditor::TempoMatchAudioProcessorEditor (
     setupLabel (keyCaptionLabel,  11.0f, true,  palette.textSecondary);
     setupLabel (keyLabel,         30.0f, true,  palette.textPrimary);
     setupLabel (keyDetailLabel,   11.0f, false, palette.textSecondary);
-    setupLabel (vibeCaptionLabel, 10.0f, true,  palette.textSecondary);
-    setupLabel (vibeLabel,        15.0f, true,  palette.accent);
-    setupLabel (similarLabel,     11.0f, false, palette.textSecondary);
-    setupLabel (flowLabel,        10.0f, false, palette.textSecondary);
+    setupLabel (alsoCloseLabel,   15.0f, true,  palette.textSecondary);
     setupLabel (statusLabel,      12.0f, false, palette.textSecondary);
-    vibeLabel.setMinimumHorizontalScale (0.75f);    // vibe name stays on one line
-    similarLabel.setMinimumHorizontalScale (0.75f); // ...and so does SIMILAR TO
+    alsoCloseLabel.setMinimumHorizontalScale (0.75f); // also-close stays on one line
+    keyLabel.setMinimumHorizontalScale (0.6f);        // low-confidence prompt fits
 
     titleLabel.setText (caps ("Tempo Match"), juce::dontSendNotification);
     subtitleLabel.setText (caps ("BPM + Key Finder"), juce::dontSendNotification);
@@ -366,7 +357,6 @@ TempoMatchAudioProcessorEditor::TempoMatchAudioProcessorEditor (
     bpmLabel.setText ("--", juce::dontSendNotification);
     keyCaptionLabel.setText (caps ("Key"), juce::dontSendNotification);
     keyLabel.setText ("--", juce::dontSendNotification);
-    vibeCaptionLabel.setText (caps ("Vibe"), juce::dontSendNotification);
     statusLabel.setText (caps ("Drag a beat here, or play it and hit SCAN"),
                          juce::dontSendNotification);
 
@@ -420,11 +410,9 @@ void TempoMatchAudioProcessorEditor::applyPalette()
     for (auto* label : { &titleLabel, &bpmLabel, &keyLabel })
         label->setColour (juce::Label::textColourId, palette.textPrimary);
     for (auto* label : { &subtitleLabel, &bpmCaptionLabel, &bpmDetailLabel,
-                         &keyCaptionLabel, &keyDetailLabel, &vibeCaptionLabel,
-                         &similarLabel, &flowLabel, &statusLabel })
+                         &keyCaptionLabel, &keyDetailLabel, &alsoCloseLabel,
+                         &statusLabel })
         label->setColour (juce::Label::textColourId, palette.textSecondary);
-    vibeLabel.setColour (juce::Label::textColourId,
-                         isCompact() ? palette.textSecondary : palette.accent);
 
     powerButton.repaint();
     modeSelector.repaint();
@@ -439,24 +427,18 @@ void TempoMatchAudioProcessorEditor::applyMode (bool compact)
     processor.setCompactMode (compact);
     modeSelector.repaint();
 
-    // Half-time always shows. FULL shows the vibe; COMPACT swaps the vibe
-    // name line for the also-close alternate key (grey, same slot), so the
-    // VIBE caption is FULL-only. vibeLabel carries whichever line applies.
-    vibeCaptionLabel.setVisible (! compact);
-    vibeLabel.setVisible (true);
-    vibeLabel.setColour (juce::Label::textColourId,
-                         compact ? palette.textSecondary : palette.accent);
+    // Half-time always shows. FULL shows also-close inside the key card;
+    // COMPACT shows it as its own grey line under the key.
+    alsoCloseLabel.setVisible (compact);
     bpmDetailLabel.setVisible (true);
     keyDetailLabel.setVisible (! compact);
-    similarLabel.setVisible (! compact);
-    flowLabel.setVisible (! compact);
 
     bpmLabel.setFont (juce::Font (juce::FontOptions (compact ? 42.0f : 52.0f,
                                                      juce::Font::bold)));
-    keyLabel.setFont (juce::Font (juce::FontOptions (compact ? 27.0f : 30.0f,
+    keyLabel.setFont (juce::Font (juce::FontOptions (compact ? 27.0f : 36.0f,
                                                      juce::Font::bold)));
 
-    refreshFromResult();   // swap vibe name <-> also-close line for the mode
+    refreshFromResult();   // also-close line placement for the mode
     setSize (compact ? 220 : 300, compact ? 400 : 560);
     repaint();
 }
@@ -504,14 +486,11 @@ void TempoMatchAudioProcessorEditor::paint (juce::Graphics& g)
 
     drawWaveformBars (g, layout.waveform.toFloat());
 
-    // Frosted key + vibe card.
+    // Frosted key card.
     g.setColour (palette.panel);
     g.fillRoundedRectangle (layout.keyCard.toFloat(), 18.0f);
     g.setColour (palette.panelBorder);
     g.drawRoundedRectangle (layout.keyCard.toFloat().reduced (0.5f), 18.0f, 1.0f);
-    g.setColour (palette.divider);
-    g.fillRect (layout.divider.withHeight (1));
-
     // Drag-and-drop zone (dashed outline; solid green while hovering).
     auto dragRect = layout.dragZone.toFloat().reduced (0.5f);
     if (dragHovering && poweredOn)
@@ -641,10 +620,7 @@ void TempoMatchAudioProcessorEditor::resized()
     keyCaptionLabel.setBounds  (layout.keyCaption);
     keyLabel.setBounds         (layout.key);
     keyDetailLabel.setBounds   (layout.keyDetail);
-    vibeCaptionLabel.setBounds (layout.vibeCaption);
-    vibeLabel.setBounds        (layout.vibe);
-    similarLabel.setBounds     (layout.similar);
-    flowLabel.setBounds        (layout.flow);
+    alsoCloseLabel.setBounds   (layout.alsoClose);
     statusLabel.setBounds      (layout.status);
     scanButton.setBounds       (layout.scan);
     powerButton.setBounds      (layout.power);
@@ -742,31 +718,32 @@ void TempoMatchAudioProcessorEditor::refreshFromResult()
                                   + candidates.joinIntoString ("  -  ")),
                             juce::dontSendNotification);
 
-    keyLabel.setText (caps (result.key), juce::dontSendNotification);
+    // Very low key confidence: don't present a guess as fact — ask for
+    // more audio instead, and hide the also-close line. BPM still shows.
+    const bool keyUnsure = result.keyScore < 0.45;
+    keyLabel.setFont (juce::Font (juce::FontOptions (
+        keyUnsure ? (isCompact() ? 15.0f : 20.0f)
+                  : (isCompact() ? 27.0f : 36.0f),
+        juce::Font::bold)));
+    keyLabel.setText (caps (keyUnsure ? "Play more of the beat" : result.key),
+                      juce::dontSendNotification);
 
+    // Also-close alternates, names only — no confidence numbers.
     juce::StringArray alternates;
-    for (const auto& [name, score] : result.keyAlternates)
-        alternates.add (name + " (" + juce::String (score, 2) + ")");
+    if (! keyUnsure)
+        for (const auto& [name, score] : result.keyAlternates)
+            alternates.add (name);
     keyDetailLabel.setText (caps (alternates.isEmpty() ? ""
                                 : "Also close: " + alternates.joinIntoString ("  -  ")),
                             juce::dontSendNotification);
 
-    // FULL: green vibe name. COMPACT: grey also-close alternate key in the
-    // same slot (first alternate only, no score).
-    vibeLabel.setColour (juce::Label::textColourId,
-                         isCompact() ? palette.textSecondary : palette.accent);
-    vibeLabel.setText (caps (isCompact()
-                                 ? (result.keyAlternates.empty()
-                                        ? juce::String()
-                                        : "Also close: "
-                                              + result.keyAlternates.front().first)
-                                 : result.vibe.name),
-                       juce::dontSendNotification);
-    similarLabel.setText (caps (result.vibe.similarTo.isEmpty()
-                                    ? ""
-                                    : "Similar to " + result.vibe.similarTo),
-                          juce::dontSendNotification);
-    flowLabel.setText (caps (result.vibe.flowTip), juce::dontSendNotification);
+    // COMPACT only: grey also-close alternate key under the key
+    // (first alternate only). FULL shows alternates in the card.
+    alsoCloseLabel.setText (caps (keyUnsure || result.keyAlternates.empty()
+                                      ? juce::String()
+                                      : "Also close: "
+                                            + result.keyAlternates.front().first),
+                            juce::dontSendNotification);
 
     statusLabel.setText (caps (result.sourceName + "  -  "
                                + juce::String (result.durationSeconds, 0)
