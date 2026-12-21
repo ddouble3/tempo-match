@@ -1,3 +1,7 @@
+#if defined (__APPLE__)
+ #include <CoreFoundation/CoreFoundation.h>
+#endif
+
 #include "PluginEditor.h"
 
 //==============================================================================
@@ -79,10 +83,6 @@ juce::Colour dullRingColour()
     return palette.accent.withSaturation (0.0f)
                          .interpolatedWith (palette.backgroundBottom, 0.25f);
 }
-
-#if JUCE_MAC
- #include <CoreFoundation/CoreFoundation.h>
-#endif
 
 // True when the OS is in light mode. macOS: the global AppleInterfaceStyle
 // preference is "Dark" in dark mode and absent in light mode. Windows: the
