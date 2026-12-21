@@ -1,23 +1,118 @@
 #include "PluginEditor.h"
 
 //==============================================================================
-// PALETTE — final locked Apple-clean look (DEARIS, 2026-12-20).
-// Graphite gradient, Apple green accent, system blue SCAN button.
-namespace palette
+// PALETTE — final locked Apple-clean look (DEARIS, 2026-12-20), in dark
+// and light variants. The editor follows the system appearance (macOS
+// dark/light mode, Windows app theme): DARK is the locked graphite design
+// unchanged; LIGHT is the same layout on white. Layout never moves —
+// only these colours swap, checked on open and every ~2 seconds.
+struct Palette
 {
-    const juce::Colour backgroundTop    { 0xff2c2c2e };  // graphite gradient, top
-    const juce::Colour backgroundBottom { 0xff1c1c1e };  // graphite gradient, bottom
-    const juce::Colour panel            { 0x14ffffff };  // frosted card: white at ~8%
-    const juce::Colour panelBorder      { 0x1affffff };  // frosted card edge: white at ~10%
-    const juce::Colour divider          { 0x1affffff };  // hairline inside the key card
-    const juce::Colour textPrimary      { 0xffffffff };  // white readouts
-    const juce::Colour textSecondary    { 0xff98989d };  // captions, alternates, hints
-    const juce::Colour accent           { 0xff30d158 };  // Apple green: ring, bars, vibe
-    const juce::Colour accentDim        { 0xff636366 };  // ring track, idle bars
-    const juce::Colour scanBlue         { 0xff0a84ff };  // system blue SCAN pill
-    const juce::Colour scanText         { 0xffffffff };  // text on the SCAN pill
-    const juce::Colour dragBorder       { 0xff48484a };  // dashed drag zone outline
-    const juce::Colour dragHover        { 0xff30d158 };  // drag-over outline
+    juce::Colour backgroundTop;
+    juce::Colour backgroundBottom;
+    juce::Colour panel;            // frosted card / segmented track
+    juce::Colour panelBorder;      // frosted card edge
+    juce::Colour divider;          // hairline inside the key card
+    juce::Colour textPrimary;
+    juce::Colour textSecondary;    // captions, alternates, hints
+    juce::Colour accent;           // green: ring, bars, vibe, power
+    juce::Colour accentDim;        // power button off, idle waveform bars
+    juce::Colour ringTrack;        // unfilled part of the BPM ring
+    juce::Colour logoTrack;        // unfilled part of the logo ring
+    juce::Colour segmentSelected;  // raised segment in the mode pill
+    juce::Colour scanBlue;         // system blue SCAN pill
+    juce::Colour scanText;         // text on the SCAN pill
+    juce::Colour dragBorder;       // dashed drag zone outline
+    juce::Colour dragHover;        // drag-over outline
+};
+
+const Palette darkPalette
+{
+    juce::Colour (0xff2c2c2e),  // graphite gradient, top
+    juce::Colour (0xff1c1c1e),  // graphite gradient, bottom
+    juce::Colour (0x14ffffff),  // frosted card: white at ~8%
+    juce::Colour (0x1affffff),  // frosted card edge: white at ~10%
+    juce::Colour (0x1affffff),  // divider
+    juce::Colour (0xffffffff),  // white readouts
+    juce::Colour (0xff98989d),  // secondary text
+    juce::Colour (0xff30d158),  // Apple green
+    juce::Colour (0xff636366),  // dim grey
+    juce::Colour (0xff636366).withAlpha (0.45f),  // ring track
+    juce::Colour (0xff3a3a3c),  // logo track
+    juce::Colour (0xff636366),  // selected segment
+    juce::Colour (0xff0a84ff),  // system blue (dark)
+    juce::Colour (0xffffffff),  // SCAN text
+    juce::Colour (0xff48484a),  // drag border
+    juce::Colour (0xff30d158)   // drag hover
+};
+
+const Palette lightPalette
+{
+    juce::Colour (0xffffffff),  // white gradient, top
+    juce::Colour (0xfff2f2f7),  // system grey gradient, bottom
+    juce::Colour (0x14787880),  // frosted card: grey at ~8%
+    juce::Colour (0x14000000),  // frosted card edge: black at ~8%
+    juce::Colour (0x14000000),  // divider
+    juce::Colour (0xff1c1c1e),  // near-black readouts
+    juce::Colour (0xff6e6e73),  // secondary text
+    juce::Colour (0xff248a3d),  // darker green, still pops on white
+    juce::Colour (0xffaeaeb2),  // dim grey
+    juce::Colour (0xffe5e5ea),  // ring track
+    juce::Colour (0xffe5e5ea),  // logo track
+    juce::Colour (0xffffffff),  // selected segment (white, raised)
+    juce::Colour (0xff007aff),  // system blue (light)
+    juce::Colour (0xffffffff),  // SCAN text
+    juce::Colour (0xffc7c7cc),  // drag border
+    juce::Colour (0xff248a3d)   // drag hover
+};
+
+// The palette currently in use. Shared by every open editor instance —
+// they all follow the same system appearance anyway.
+Palette palette = darkPalette;
+
+// Power OFF look (DEARIS, 2026-12-20, final correction): ONLY the BPM
+// ring fill (and its glow) goes dull grey. Everything else keeps full
+// colour — logo arc green, vibe green, waveform green, SCAN blue. The
+// power button itself is grey when off; that's the indicator.
+juce::Colour dullRingColour()
+{
+    return palette.accent.withSaturation (0.0f)
+                         .interpolatedWith (palette.backgroundBottom, 0.25f);
+}
+
+#if JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h>
+#endif
+
+// True when the OS is in light mode. macOS: the global AppleInterfaceStyle
+// preference is "Dark" in dark mode and absent in light mode. Windows: the
+// AppsUseLightTheme registry value (1 = light, 0 = dark). Anything else
+// defaults to the locked dark design.
+bool systemPrefersLightMode()
+{
+   #if JUCE_MAC
+    CFPreferencesAppSynchronize (kCFPreferencesAnyApplication);
+    if (auto value = CFPreferencesCopyValue (CFSTR ("AppleInterfaceStyle"),
+                                             kCFPreferencesAnyApplication,
+                                             kCFPreferencesCurrentUser,
+                                             kCFPreferencesAnyHost))
+    {
+        const bool isDark = CFGetTypeID (value) == CFStringGetTypeID()
+                            && CFStringCompare ((CFStringRef) value,
+                                                CFSTR ("Dark"), 0)
+                                   == kCFCompareEqualTo;
+        CFRelease (value);
+        return ! isDark;
+    }
+    return true;   // key absent = light mode (or pre-dark-mode macOS)
+   #elif JUCE_WINDOWS
+    return juce::WindowsRegistry::getValue (
+               "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\"
+               "CurrentVersion\\Themes\\Personalize\\AppsUseLightTheme")
+               .trim() == "1";
+   #else
+    return false;
+   #endif
 }
 
 namespace
@@ -38,10 +133,10 @@ struct ScanButtonLookAndFeel : public juce::LookAndFeel_V4
         auto bounds = button.getLocalBounds().toFloat().reduced (0.5f);
         const float radius = bounds.getHeight() * 0.5f;
 
-        auto fill = palette::scanBlue;
-        if (! button.isEnabled())
-            fill = palette::accentDim;
-        else if (down)
+        // SCAN stays blue even when disabled/bypassed (DEARIS) — only
+        // the BPM ring dulls when off.
+        auto fill = palette.scanBlue;
+        if (down)
             fill = fill.darker (0.15f);
         else if (highlighted)
             fill = fill.brighter (0.12f);
@@ -56,7 +151,7 @@ struct ScanButtonLookAndFeel : public juce::LookAndFeel_V4
     void drawButtonText (juce::Graphics& g, juce::TextButton& button,
                          bool, bool) override
     {
-        g.setColour (button.isEnabled() ? palette::scanText : palette::textSecondary);
+        g.setColour (palette.scanText);
         g.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
         g.drawText (caps (button.getButtonText()), button.getLocalBounds(),
                     juce::Justification::centred, false);
@@ -164,7 +259,7 @@ void TempoMatchAudioProcessorEditor::PowerButton::paintButton (
     // TV-remote style power symbol: broken ring with a vertical line.
     // Green when ON, grey when OFF.
     auto bounds = getLocalBounds().toFloat().reduced (2.0f);
-    auto colour = poweredOn ? palette::accent : palette::accentDim;
+    auto colour = poweredOn ? palette.accent : palette.accentDim;
     if (down)            colour = colour.darker (0.2f);
     else if (highlighted) colour = colour.brighter (0.15f);
 
@@ -199,23 +294,23 @@ void TempoMatchAudioProcessorEditor::ModeSelector::paint (juce::Graphics& g)
     auto bounds = getLocalBounds().toFloat();
     const float radius = bounds.getHeight() * 0.5f;
 
-    g.setColour (palette::panel);
+    g.setColour (palette.panel);
     g.fillRoundedRectangle (bounds, radius);
-    g.setColour (palette::panelBorder);
+    g.setColour (palette.panelBorder);
     g.drawRoundedRectangle (bounds.reduced (0.5f), radius, 1.0f);
 
     auto segment = bounds.reduced (2.0f);
     segment.setWidth (segment.getWidth() * 0.5f);
     if (! compact)
         segment.translate (segment.getWidth(), 0.0f);
-    g.setColour (juce::Colour (0xff636366));
+    g.setColour (palette.segmentSelected);
     g.fillRoundedRectangle (segment, segment.getHeight() * 0.5f);
 
     g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
     auto half = getLocalBounds().withWidth (getWidth() / 2);
-    g.setColour (compact ? palette::textPrimary : palette::textSecondary);
+    g.setColour (compact ? palette.textPrimary : palette.textSecondary);
     g.drawText (caps ("Compact"), half, juce::Justification::centred, false);
-    g.setColour (compact ? palette::textSecondary : palette::textPrimary);
+    g.setColour (compact ? palette.textSecondary : palette.textPrimary);
     g.drawText (caps ("Full"), half.translated (getWidth() / 2, 0),
                 juce::Justification::centred, false);
 }
@@ -233,6 +328,10 @@ TempoMatchAudioProcessorEditor::TempoMatchAudioProcessorEditor (
     TempoMatchAudioProcessor& p)
     : AudioProcessorEditor (&p), processor (p)
 {
+    // Follow the system appearance from the moment the window opens.
+    lightMode = systemPrefersLightMode();
+    palette = lightMode ? lightPalette : darkPalette;
+
     auto setupLabel = [this] (juce::Label& label, float fontSize, bool bold,
                               juce::Colour colour)
     {
@@ -245,19 +344,19 @@ TempoMatchAudioProcessorEditor::TempoMatchAudioProcessorEditor (
         addAndMakeVisible (label);
     };
 
-    setupLabel (titleLabel,       13.0f, true,  palette::textPrimary);
-    setupLabel (subtitleLabel,     8.0f, true,  palette::textSecondary);
-    setupLabel (bpmCaptionLabel,  11.0f, true,  palette::textSecondary);
-    setupLabel (bpmLabel,         52.0f, true,  palette::textPrimary);
-    setupLabel (bpmDetailLabel,   12.0f, false, palette::textSecondary);
-    setupLabel (keyCaptionLabel,  11.0f, true,  palette::textSecondary);
-    setupLabel (keyLabel,         30.0f, true,  palette::textPrimary);
-    setupLabel (keyDetailLabel,   11.0f, false, palette::textSecondary);
-    setupLabel (vibeCaptionLabel, 10.0f, true,  palette::textSecondary);
-    setupLabel (vibeLabel,        15.0f, true,  palette::accent);
-    setupLabel (similarLabel,     11.0f, false, palette::textSecondary);
-    setupLabel (flowLabel,        10.0f, false, palette::textSecondary);
-    setupLabel (statusLabel,      12.0f, false, palette::textSecondary);
+    setupLabel (titleLabel,       13.0f, true,  palette.textPrimary);
+    setupLabel (subtitleLabel,     8.0f, true,  palette.textSecondary);
+    setupLabel (bpmCaptionLabel,  11.0f, true,  palette.textSecondary);
+    setupLabel (bpmLabel,         52.0f, true,  palette.textPrimary);
+    setupLabel (bpmDetailLabel,   12.0f, false, palette.textSecondary);
+    setupLabel (keyCaptionLabel,  11.0f, true,  palette.textSecondary);
+    setupLabel (keyLabel,         30.0f, true,  palette.textPrimary);
+    setupLabel (keyDetailLabel,   11.0f, false, palette.textSecondary);
+    setupLabel (vibeCaptionLabel, 10.0f, true,  palette.textSecondary);
+    setupLabel (vibeLabel,        15.0f, true,  palette.accent);
+    setupLabel (similarLabel,     11.0f, false, palette.textSecondary);
+    setupLabel (flowLabel,        10.0f, false, palette.textSecondary);
+    setupLabel (statusLabel,      12.0f, false, palette.textSecondary);
     vibeLabel.setMinimumHorizontalScale (0.75f);    // vibe name stays on one line
     similarLabel.setMinimumHorizontalScale (0.75f); // ...and so does SIMILAR TO
 
@@ -303,6 +402,37 @@ TempoMatchAudioProcessorEditor::~TempoMatchAudioProcessorEditor()
 }
 
 //==============================================================================
+void TempoMatchAudioProcessorEditor::updatePalette()
+{
+    // Single place that decides the active palette: system appearance
+    // picks dark/light. Power does NOT change the palette — when off,
+    // only the BPM ring fill dulls (see drawRingDial). Called on power
+    // toggle (repaint) and on system appearance change.
+    palette = lightMode ? lightPalette : darkPalette;
+    applyPalette();
+}
+
+void TempoMatchAudioProcessorEditor::applyPalette()
+{
+    // Re-apply label colours from the current palette after a light/dark
+    // swap. Everything drawn in paint() reads the palette
+    // directly, so a repaint covers the rest. Layout is untouched.
+    for (auto* label : { &titleLabel, &bpmLabel, &keyLabel })
+        label->setColour (juce::Label::textColourId, palette.textPrimary);
+    for (auto* label : { &subtitleLabel, &bpmCaptionLabel, &bpmDetailLabel,
+                         &keyCaptionLabel, &keyDetailLabel, &vibeCaptionLabel,
+                         &similarLabel, &flowLabel, &statusLabel })
+        label->setColour (juce::Label::textColourId, palette.textSecondary);
+    vibeLabel.setColour (juce::Label::textColourId,
+                         isCompact() ? palette.textSecondary : palette.accent);
+
+    powerButton.repaint();
+    modeSelector.repaint();
+    scanButton.repaint();
+    repaint();
+}
+
+//==============================================================================
 void TempoMatchAudioProcessorEditor::applyMode (bool compact)
 {
     modeSelector.compact = compact;
@@ -315,7 +445,7 @@ void TempoMatchAudioProcessorEditor::applyMode (bool compact)
     vibeCaptionLabel.setVisible (! compact);
     vibeLabel.setVisible (true);
     vibeLabel.setColour (juce::Label::textColourId,
-                         compact ? palette::textSecondary : palette::accent);
+                         compact ? palette.textSecondary : palette.accent);
     bpmDetailLabel.setVisible (true);
     keyDetailLabel.setVisible (! compact);
     similarLabel.setVisible (! compact);
@@ -339,24 +469,26 @@ void TempoMatchAudioProcessorEditor::paint (juce::Graphics& g)
     const auto result = processor.getLastResult();
 
     // Graphite gradient background with a soft green glow behind the ring.
-    juce::ColourGradient background (palette::backgroundTop,    bounds.getTopLeft().toFloat(),
-                                     palette::backgroundBottom, bounds.getBottomLeft().toFloat(),
+    juce::ColourGradient background (palette.backgroundTop,    bounds.getTopLeft().toFloat(),
+                                     palette.backgroundBottom, bounds.getBottomLeft().toFloat(),
                                      false);
     g.setGradientFill (background);
     g.fillAll();
 
+    const bool poweredOn = processor.isPoweredOn();
+    const auto ringColour = poweredOn ? palette.accent : dullRingColour();
     const auto ringCentre = layout.ring.getCentre().toFloat();
-    juce::ColourGradient glow (palette::accent.withAlpha (0.14f), ringCentre,
-                               palette::accent.withAlpha (0.0f),
+    juce::ColourGradient glow (ringColour.withAlpha (0.14f), ringCentre,
+                               ringColour.withAlpha (0.0f),
                                ringCentre.translated (0.0f, (float) layout.ring.getHeight() * 0.75f),
                                true);
     g.setGradientFill (glow);
     g.fillEllipse (layout.ring.expanded (42).toFloat());
 
-    const bool poweredOn = processor.isPoweredOn();
     drawLogoMark (g, layout.logo.toFloat());
-    drawRingDial (g, layout.ring.toFloat(),
-                  poweredOn && result.valid ? result.bpm : 0.0);
+    // Ring arc stays drawn when bypassed, dull grey instead of green —
+    // the only element that loses colour when off.
+    drawRingDial (g, layout.ring.toFloat(), result.valid ? result.bpm : 0.0);
 
     if (isCompact())
     {
@@ -364,7 +496,7 @@ void TempoMatchAudioProcessorEditor::paint (juce::Graphics& g)
         // around the whole window while hovering.
         if (dragHovering && poweredOn)
         {
-            g.setColour (palette::dragHover);
+            g.setColour (palette.dragHover);
             g.drawRoundedRectangle (bounds.toFloat().reduced (3.0f), 20.0f, 2.0f);
         }
         return;
@@ -373,18 +505,18 @@ void TempoMatchAudioProcessorEditor::paint (juce::Graphics& g)
     drawWaveformBars (g, layout.waveform.toFloat());
 
     // Frosted key + vibe card.
-    g.setColour (palette::panel);
+    g.setColour (palette.panel);
     g.fillRoundedRectangle (layout.keyCard.toFloat(), 18.0f);
-    g.setColour (palette::panelBorder);
+    g.setColour (palette.panelBorder);
     g.drawRoundedRectangle (layout.keyCard.toFloat().reduced (0.5f), 18.0f, 1.0f);
-    g.setColour (palette::divider);
+    g.setColour (palette.divider);
     g.fillRect (layout.divider.withHeight (1));
 
     // Drag-and-drop zone (dashed outline; solid green while hovering).
     auto dragRect = layout.dragZone.toFloat().reduced (0.5f);
     if (dragHovering && poweredOn)
     {
-        g.setColour (palette::dragHover);
+        g.setColour (palette.dragHover);
         g.drawRoundedRectangle (dragRect, 18.0f, 2.0f);
     }
     else
@@ -395,7 +527,7 @@ void TempoMatchAudioProcessorEditor::paint (juce::Graphics& g)
         const float dashLengths[] = { 6.0f, 5.0f };
         juce::PathStrokeType (1.2f).createDashedStroke (dashed, outline,
                                                         dashLengths, 2);
-        g.setColour (palette::dragBorder);
+        g.setColour (palette.dragBorder);
         g.fillPath (dashed);
     }
 }
@@ -404,13 +536,13 @@ void TempoMatchAudioProcessorEditor::drawLogoMark (juce::Graphics& g,
                                                    juce::Rectangle<float> area)
 {
     // Original ring TM logo, top of the left column (DEARIS): grey track
-    // ring, green arc, white TM letters — same mark as
-    // assets/tempo-match-logo.svg.
-    const float alpha = processor.isPoweredOn() ? 1.0f : 0.4f;
+    // ring, green arc, TM letters — same mark as
+    // assets/tempo-match-logo.svg. Arc stays green even when bypassed.
+    const float alpha = 1.0f;
     const float thickness = 3.5f;
     auto ring = area.reduced (thickness * 0.5f + 0.5f);
 
-    g.setColour (juce::Colour (0xff3a3a3c).withAlpha (alpha));
+    g.setColour (palette.logoTrack.withAlpha (alpha));
     g.drawEllipse (ring, thickness);
 
     juce::Path arc;
@@ -421,12 +553,12 @@ void TempoMatchAudioProcessorEditor::drawLogoMark (juce::Graphics& g,
                        -juce::MathConstants<float>::halfPi
                            + 0.72f * juce::MathConstants<float>::twoPi,
                        true);
-    g.setColour (palette::accent.withAlpha (alpha));
+    g.setColour (palette.accent.withAlpha (alpha));
     g.strokePath (arc, juce::PathStrokeType (thickness,
                                              juce::PathStrokeType::curved,
                                              juce::PathStrokeType::rounded));
 
-    g.setColour (palette::textPrimary.withAlpha (alpha));
+    g.setColour (palette.textPrimary.withAlpha (alpha));
     g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
     g.drawText (caps ("TM"), area, juce::Justification::centred, false);
 }
@@ -439,7 +571,7 @@ void TempoMatchAudioProcessorEditor::drawRingDial (juce::Graphics& g,
     auto ring = area.reduced (thickness * 0.5f + 2.0f);
 
     // Track.
-    g.setColour (palette::accentDim.withAlpha (0.45f));
+    g.setColour (palette.ringTrack);
     g.drawEllipse (ring, thickness);
 
     // Filled arc: how far the tempo sits in the 50-200 BPM search range,
@@ -457,9 +589,11 @@ void TempoMatchAudioProcessorEditor::drawRingDial (juce::Graphics& g,
                                + fraction * juce::MathConstants<float>::twoPi,
                            true);
 
+        const auto arcColour = processor.isPoweredOn() ? palette.accent
+                                                        : dullRingColour();
         for (int pass = 0; pass < 3; ++pass)
         {
-            g.setColour (palette::accent.withAlpha (pass == 2 ? 1.0f : 0.18f));
+            g.setColour (arcColour.withAlpha (pass == 2 ? 1.0f : 0.18f));
             g.strokePath (arc, juce::PathStrokeType (thickness + (2 - pass) * 7.0f,
                                                      juce::PathStrokeType::curved,
                                                      juce::PathStrokeType::rounded));
@@ -488,7 +622,7 @@ void TempoMatchAudioProcessorEditor::drawWaveformBars (juce::Graphics& g,
                                                + (slot - barWidth) * 0.5f,
                                            area.getCentreY() - height * 0.5f,
                                            barWidth, height);
-        g.setColour ((i % 3 == 0 ? palette::accent : palette::accentDim)
+        g.setColour ((i % 3 == 0 ? palette.accent : palette.accentDim)
                          .withAlpha (active ? 0.95f : 0.55f));
         g.fillRoundedRectangle (bar, barWidth * 0.5f);
     }
@@ -525,6 +659,19 @@ void TempoMatchAudioProcessorEditor::changeListenerCallback (juce::ChangeBroadca
 
 void TempoMatchAudioProcessorEditor::timerCallback()
 {
+    // Follow system light/dark switches while the window is open
+    // (checked every ~2s; the timer runs at 12Hz).
+    if (++themeCheckCounter >= 24)
+    {
+        themeCheckCounter = 0;
+        const bool nowLight = systemPrefersLightMode();
+        if (nowLight != lightMode)
+        {
+            lightMode = nowLight;
+            updatePalette();
+        }
+    }
+
     barPhase += 0.35f;
     if (! isCompact())
         repaint (computeLayout (getLocalBounds(), false).waveform.expanded (2));
@@ -557,14 +704,11 @@ void TempoMatchAudioProcessorEditor::applyPowerState()
     const bool on = processor.isPoweredOn();
     lastPoweredOn = on;
     powerButton.poweredOn = on;
-    powerButton.repaint();
 
-    const float alpha = on ? 1.0f : 0.35f;   // readout dims when bypassed
-    for (auto* label : { &bpmCaptionLabel, &bpmLabel, &bpmDetailLabel,
-                         &keyCaptionLabel, &keyLabel, &keyDetailLabel,
-                         &vibeCaptionLabel, &vibeLabel, &similarLabel,
-                         &flowLabel })
-        label->setAlpha (alpha);
+    // OFF = only the BPM ring fill goes dull grey; everything else
+    // keeps full colour (power button itself grey = the indicator).
+    // Instant in both modes/appearances.
+    updatePalette();
 
     if (! on)
     {
@@ -610,7 +754,7 @@ void TempoMatchAudioProcessorEditor::refreshFromResult()
     // FULL: green vibe name. COMPACT: grey also-close alternate key in the
     // same slot (first alternate only, no score).
     vibeLabel.setColour (juce::Label::textColourId,
-                         isCompact() ? palette::textSecondary : palette::accent);
+                         isCompact() ? palette.textSecondary : palette.accent);
     vibeLabel.setText (caps (isCompact()
                                  ? (result.keyAlternates.empty()
                                         ? juce::String()

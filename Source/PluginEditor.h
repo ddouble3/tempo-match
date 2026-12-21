@@ -7,7 +7,9 @@
 // Graphite gradient, green activity ring around the BPM, waveform bars,
 // frosted key card with the vibe + similar artists + flow tip inside it,
 // dashed drag-and-drop zone, system-blue pill SCAN button. ALL text is
-// ALL CAPS. No piano strip, no phone frame.
+// ALL CAPS. No piano strip, no phone frame. Follows the system
+// appearance: dark mode is the locked graphite design; light mode swaps
+// to the same layout on white (checked on open, then every ~2 seconds).
 //
 // Header: left-side stacked column (logo on top, power/bypass below —
 // both same size, nothing on the right) with an Apple-style COMPACT | FULL
@@ -63,7 +65,9 @@ private:
 
     void timerCallback() override;   // captured-seconds readout + bar animation
     void refreshFromResult();
-    void applyPowerState();          // dim/disable everything when bypassed
+    void updatePalette();            // dark/light -> active palette (power only dulls ring)
+    void applyPalette();             // label colours after a palette swap
+    void applyPowerState();          // dull BPM ring + disable SCAN when bypassed
     void applyMode (bool compact);   // show/hide sections + resize window
     bool isCompact() const { return modeSelector.compact; }
     // Paint helpers (all drawn with Graphics — no image assets).
@@ -91,6 +95,8 @@ private:
     PowerButton powerButton;
 
     bool lastPoweredOn = true;   // timer watches for host-automated changes
+    bool lightMode = false;      // system appearance currently shown
+    int themeCheckCounter = 0;   // timer ticks since last appearance check
 
     bool dragHovering = false;
     float barPhase = 0.0f;        // waveform bar animation phase
