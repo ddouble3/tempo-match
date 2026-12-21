@@ -11,9 +11,14 @@ an audio file (wav / mp3 / aiff / m4a / flac / ogg) onto the plugin window.
 It never changes your sound; it only listens. The window is a tall,
 channel-strip-style layout in an Apple-clean graphite/green/blue look:
 BPM in a glowing ring, and a frosted card holding the key, the vibe,
-similar artists, and a flow tip. All text is all caps. The power button
-(top-left) bypasses it — no capture, no analysis, audio untouched either
-way; it's also the host bypass parameter, so it's automatable.
+similar artists, and a flow tip. All text is all caps. The logo and the
+power button stack at the top-left; the power button bypasses it — no
+capture, no analysis, audio untouched either way; it's also the host
+bypass parameter, so it's automatable. Switch between **COMPACT**
+(220x400 — ring BPM, key, vibe name, SCAN) and **FULL** (300x560 —
+everything, including waveform, similar artists, and the flow tip) with
+the pill at the top. The vibe, flow tip, and half-time reading always
+show, and the mode is remembered with your project.
 
 - **AU** for Logic Pro / GarageBand on Mac
 - **VST3** for FL Studio, Ableton, Reaper, Cubase, etc.
