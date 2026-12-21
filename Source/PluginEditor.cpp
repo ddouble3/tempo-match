@@ -66,46 +66,93 @@ struct ScanButtonLookAndFeel : public juce::LookAndFeel_V4
 ScanButtonLookAndFeel scanLookAndFeel;
 
 // Layout rectangles shared by paint() and resized() so they never drift.
-// Window is 300x560; the usable area after margins is 264x532.
+// FULL window is 300x560, COMPACT is 220x400. Header in both: left-side
+// stacked column (logo, power — both 28px, aligned left, nothing on
+// the right) with the COMPACT | FULL segmented pill beside it. Title +
+// subtitle sit small and centered at the very bottom, below SCAN.
 struct Layout
 {
-    juce::Rectangle<int> header, power, logo, title, ring, bpmCaption, bpm, bpmDetail,
+    juce::Rectangle<int> header, power, logo, title, subtitle, segmented,
+                         ring, bpmCaption, bpm, bpmDetail,
                          waveform, keyCard, keyCaption, key, keyDetail, divider,
                          vibeCaption, vibe, similar, flow, dragZone, status, scan;
 };
 
-Layout computeLayout (juce::Rectangle<int> bounds)
+Layout computeLayout (juce::Rectangle<int> bounds, bool compact)
 {
     Layout l;
-    auto area = bounds.reduced (18, 14);
-    l.header     = area.removeFromTop (32);
-    // Power button top-left, small logo top-right, title centered between.
-    l.power      = l.header.withWidth (28).withSizeKeepingCentre (28, 28);
-    l.logo       = l.header.withTrimmedLeft (l.header.getWidth() - 26)
-                           .withSizeKeepingCentre (26, 26);
-    l.title      = l.header.withTrimmedLeft (36).withTrimmedRight (36);
-    l.ring       = area.removeFromTop (162).withSizeKeepingCentre (162, 162);
+    auto area = bounds.reduced (compact ? 14 : 18, 14);
+
+    // Left stacked column, top to bottom: logo, power — both 28px,
+    // 4px gap (60px total), aligned to the left edge. Nothing on the right.
+    // The stack runs beside the title block and alongside the top of the
+    // ring; the ring is centred, so its left edge stays clear of the column
+    // in both modes (FULL ring starts 66px in, COMPACT 44px in).
+    l.header = area.withHeight (60);
+    l.logo   = { area.getX(), area.getY(),      28, 28 };
+    l.power  = { area.getX(), area.getY() + 32, 28, 28 };
+
+    // Segmented pill beside the column, centred in the width remaining
+    // right of it. (Title + subtitle live at the very bottom now.)
+    auto titleBlock = area.withTrimmedLeft (36);
+    titleBlock.removeFromTop (compact ? 6 : 8);
+    l.segmented = titleBlock.removeFromTop (compact ? 26 : 28)
+                      .withSizeKeepingCentre (compact ? 150 : 184,
+                                              compact ? 26 : 28);
+    area.removeFromTop (compact ? 38 : 44);
+
+    const int ringSize = compact ? 104 : 132;
+    l.ring = area.removeFromTop (ringSize).withSizeKeepingCentre (ringSize, ringSize);
     // BPM caption + number sit inside the ring.
-    auto ringInner = l.ring.reduced (26);
-    l.bpmCaption = ringInner.removeFromTop (40).withTrimmedTop (24);
-    l.bpm        = ringInner.removeFromTop (60);
-    l.bpmDetail  = area.removeFromTop (20);
-    l.waveform   = area.removeFromTop (28).reduced (10, 2);
-    l.keyCard    = area.removeFromTop (178);
+    auto ringInner = l.ring.reduced (compact ? 18 : 22);
+    l.bpmCaption = ringInner.removeFromTop (compact ? 26 : 34)
+                            .withTrimmedTop (compact ? 13 : 20);
+    l.bpm        = ringInner.removeFromTop (compact ? 42 : 54);
+    l.bpmDetail  = area.removeFromTop (compact ? 15 : 16);
+
+    if (compact)
+    {
+        // Essentials only: key + also-close alternate, status, SCAN. No
+        // waveform, vibe, similar-to, flow tip, or drag zone (drops still
+        // work anywhere on the window). The also-close line takes the
+        // vibe name's exact slot (l.vibe) in COMPACT.
+        area.removeFromTop (18);
+        l.keyCaption  = area.removeFromTop (13);
+        l.key         = area.removeFromTop (30);
+        l.vibeCaption = area.removeFromTop (12);
+        l.vibe        = area.removeFromTop (19);
+        area.removeFromTop (12);
+        l.status = area.removeFromTop (15);
+        area.removeFromTop (6);
+        l.scan   = area.removeFromTop (48);
+        // Title + subtitle, small and centred at the very bottom.
+        area.removeFromTop (16);
+        l.title    = area.removeFromTop (16);
+        l.subtitle = area.removeFromTop (10);
+        return l;
+    }
+
+    area.removeFromTop (6);
+    l.waveform = area.removeFromTop (28).reduced (10, 1);
+    l.keyCard  = area.removeFromTop (160);
     auto cardInner = l.keyCard.reduced (14, 8);
-    l.keyCaption  = cardInner.removeFromTop (15);
-    l.key         = cardInner.removeFromTop (38);
-    l.keyDetail   = cardInner.removeFromTop (17);
-    l.divider     = cardInner.removeFromTop (9).withTrimmedTop (4);
-    l.vibeCaption = cardInner.removeFromTop (14);
-    l.vibe        = cardInner.removeFromTop (21);
-    l.similar     = cardInner.removeFromTop (16);
-    l.flow        = cardInner.removeFromTop (32);
-    area.removeFromTop (10);
-    l.dragZone   = area.removeFromTop (40);
-    l.status     = l.dragZone.reduced (8, 4);
-    area.removeFromTop (10);
-    l.scan       = area.removeFromTop (48);
+    l.keyCaption  = cardInner.removeFromTop (14);
+    l.key         = cardInner.removeFromTop (34);
+    l.keyDetail   = cardInner.removeFromTop (15);
+    l.divider     = cardInner.removeFromTop (8).withTrimmedTop (3);
+    l.vibeCaption = cardInner.removeFromTop (13);
+    l.vibe        = cardInner.removeFromTop (20);
+    l.similar     = cardInner.removeFromTop (15);
+    l.flow        = cardInner.removeFromTop (25);
+    area.removeFromTop (8);
+    l.dragZone = area.removeFromTop (42);
+    l.status   = l.dragZone.reduced (8, 2);
+    area.removeFromTop (8);
+    l.scan = area.removeFromTop (44);
+    // Title + subtitle, small and centred at the very bottom.
+    area.removeFromTop (18);
+    l.title    = area.removeFromTop (16);
+    l.subtitle = area.removeFromTop (10);
     return l;
 }
 } // namespace
@@ -121,10 +168,10 @@ void TempoMatchAudioProcessorEditor::PowerButton::paintButton (
     if (down)            colour = colour.darker (0.2f);
     else if (highlighted) colour = colour.brighter (0.15f);
 
-    g.setColour (palette::panel);
+    g.setColour (colour.withAlpha (0.15f));
     g.fillEllipse (bounds);
-    g.setColour (palette::panelBorder);
-    g.drawEllipse (bounds.reduced (0.5f), 1.0f);
+    g.setColour (colour);
+    g.drawEllipse (bounds.reduced (0.75f), 1.5f);
 
     const auto centre = bounds.getCentre();
     const float radius = bounds.getWidth() * 0.30f;
@@ -145,6 +192,43 @@ void TempoMatchAudioProcessorEditor::PowerButton::paintButton (
 }
 
 //==============================================================================
+void TempoMatchAudioProcessorEditor::ModeSelector::paint (juce::Graphics& g)
+{
+    // Apple segmented control: frosted pill track, raised segment for the
+    // active mode, caps labels.
+    auto bounds = getLocalBounds().toFloat();
+    const float radius = bounds.getHeight() * 0.5f;
+
+    g.setColour (palette::panel);
+    g.fillRoundedRectangle (bounds, radius);
+    g.setColour (palette::panelBorder);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), radius, 1.0f);
+
+    auto segment = bounds.reduced (2.0f);
+    segment.setWidth (segment.getWidth() * 0.5f);
+    if (! compact)
+        segment.translate (segment.getWidth(), 0.0f);
+    g.setColour (juce::Colour (0xff636366));
+    g.fillRoundedRectangle (segment, segment.getHeight() * 0.5f);
+
+    g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    auto half = getLocalBounds().withWidth (getWidth() / 2);
+    g.setColour (compact ? palette::textPrimary : palette::textSecondary);
+    g.drawText (caps ("Compact"), half, juce::Justification::centred, false);
+    g.setColour (compact ? palette::textSecondary : palette::textPrimary);
+    g.drawText (caps ("Full"), half.translated (getWidth() / 2, 0),
+                juce::Justification::centred, false);
+}
+
+void TempoMatchAudioProcessorEditor::ModeSelector::mouseDown (
+    const juce::MouseEvent& event)
+{
+    const bool wantCompact = event.x < getWidth() / 2;
+    if (wantCompact != compact && onChange != nullptr)
+        onChange (wantCompact);
+}
+
+//==============================================================================
 TempoMatchAudioProcessorEditor::TempoMatchAudioProcessorEditor (
     TempoMatchAudioProcessor& p)
     : AudioProcessorEditor (&p), processor (p)
@@ -161,12 +245,13 @@ TempoMatchAudioProcessorEditor::TempoMatchAudioProcessorEditor (
         addAndMakeVisible (label);
     };
 
-    setupLabel (titleLabel,       15.0f, true,  palette::textPrimary);
+    setupLabel (titleLabel,       13.0f, true,  palette::textPrimary);
+    setupLabel (subtitleLabel,     8.0f, true,  palette::textSecondary);
     setupLabel (bpmCaptionLabel,  11.0f, true,  palette::textSecondary);
-    setupLabel (bpmLabel,         58.0f, true,  palette::textPrimary);
+    setupLabel (bpmLabel,         52.0f, true,  palette::textPrimary);
     setupLabel (bpmDetailLabel,   12.0f, false, palette::textSecondary);
     setupLabel (keyCaptionLabel,  11.0f, true,  palette::textSecondary);
-    setupLabel (keyLabel,         32.0f, true,  palette::textPrimary);
+    setupLabel (keyLabel,         30.0f, true,  palette::textPrimary);
     setupLabel (keyDetailLabel,   11.0f, false, palette::textSecondary);
     setupLabel (vibeCaptionLabel, 10.0f, true,  palette::textSecondary);
     setupLabel (vibeLabel,        15.0f, true,  palette::accent);
@@ -177,6 +262,7 @@ TempoMatchAudioProcessorEditor::TempoMatchAudioProcessorEditor (
     similarLabel.setMinimumHorizontalScale (0.75f); // ...and so does SIMILAR TO
 
     titleLabel.setText (caps ("Tempo Match"), juce::dontSendNotification);
+    subtitleLabel.setText (caps ("BPM + Key Finder"), juce::dontSendNotification);
     bpmCaptionLabel.setText (caps ("BPM"), juce::dontSendNotification);
     bpmLabel.setText ("--", juce::dontSendNotification);
     keyCaptionLabel.setText (caps ("Key"), juce::dontSendNotification);
@@ -199,12 +285,15 @@ TempoMatchAudioProcessorEditor::TempoMatchAudioProcessorEditor (
     addAndMakeVisible (powerButton);
     lastPoweredOn = processor.isPoweredOn();
 
+    modeSelector.compact = processor.isCompactMode();
+    modeSelector.onChange = [this] (bool compact) { applyMode (compact); };
+    addAndMakeVisible (modeSelector);
+
     processor.addChangeListener (this);
     startTimerHz (12);   // captured-seconds readout + waveform bar animation
     refreshFromResult();
     applyPowerState();
-
-    setSize (300, 560);   // vertical channel-strip proportions
+    applyMode (processor.isCompactMode());   // sets visibility + window size
 }
 
 TempoMatchAudioProcessorEditor::~TempoMatchAudioProcessorEditor()
@@ -214,10 +303,39 @@ TempoMatchAudioProcessorEditor::~TempoMatchAudioProcessorEditor()
 }
 
 //==============================================================================
+void TempoMatchAudioProcessorEditor::applyMode (bool compact)
+{
+    modeSelector.compact = compact;
+    processor.setCompactMode (compact);
+    modeSelector.repaint();
+
+    // Half-time always shows. FULL shows the vibe; COMPACT swaps the vibe
+    // name line for the also-close alternate key (grey, same slot), so the
+    // VIBE caption is FULL-only. vibeLabel carries whichever line applies.
+    vibeCaptionLabel.setVisible (! compact);
+    vibeLabel.setVisible (true);
+    vibeLabel.setColour (juce::Label::textColourId,
+                         compact ? palette::textSecondary : palette::accent);
+    bpmDetailLabel.setVisible (true);
+    keyDetailLabel.setVisible (! compact);
+    similarLabel.setVisible (! compact);
+    flowLabel.setVisible (! compact);
+
+    bpmLabel.setFont (juce::Font (juce::FontOptions (compact ? 42.0f : 52.0f,
+                                                     juce::Font::bold)));
+    keyLabel.setFont (juce::Font (juce::FontOptions (compact ? 27.0f : 30.0f,
+                                                     juce::Font::bold)));
+
+    refreshFromResult();   // swap vibe name <-> also-close line for the mode
+    setSize (compact ? 220 : 300, compact ? 400 : 560);
+    repaint();
+}
+
+//==============================================================================
 void TempoMatchAudioProcessorEditor::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds();
-    const auto layout = computeLayout (bounds);
+    const auto layout = computeLayout (bounds, isCompact());
     const auto result = processor.getLastResult();
 
     // Graphite gradient background with a soft green glow behind the ring.
@@ -239,6 +357,19 @@ void TempoMatchAudioProcessorEditor::paint (juce::Graphics& g)
     drawLogoMark (g, layout.logo.toFloat());
     drawRingDial (g, layout.ring.toFloat(),
                   poweredOn && result.valid ? result.bpm : 0.0);
+
+    if (isCompact())
+    {
+        // No drag zone in COMPACT, but drops work anywhere: green outline
+        // around the whole window while hovering.
+        if (dragHovering && poweredOn)
+        {
+            g.setColour (palette::dragHover);
+            g.drawRoundedRectangle (bounds.toFloat().reduced (3.0f), 20.0f, 2.0f);
+        }
+        return;
+    }
+
     drawWaveformBars (g, layout.waveform.toFloat());
 
     // Frosted key + vibe card.
@@ -272,11 +403,14 @@ void TempoMatchAudioProcessorEditor::paint (juce::Graphics& g)
 void TempoMatchAudioProcessorEditor::drawLogoMark (juce::Graphics& g,
                                                    juce::Rectangle<float> area)
 {
-    // Small ring-TM mark, same as assets/tempo-match-logo.svg.
+    // Original ring TM logo, top of the left column (DEARIS): grey track
+    // ring, green arc, white TM letters — same mark as
+    // assets/tempo-match-logo.svg.
+    const float alpha = processor.isPoweredOn() ? 1.0f : 0.4f;
     const float thickness = 3.5f;
-    auto ring = area.reduced (thickness * 0.5f + 1.0f);
+    auto ring = area.reduced (thickness * 0.5f + 0.5f);
 
-    g.setColour (palette::accentDim.withAlpha (0.55f));
+    g.setColour (juce::Colour (0xff3a3a3c).withAlpha (alpha));
     g.drawEllipse (ring, thickness);
 
     juce::Path arc;
@@ -285,17 +419,15 @@ void TempoMatchAudioProcessorEditor::drawLogoMark (juce::Graphics& g,
                        0.0f,
                        -juce::MathConstants<float>::halfPi,
                        -juce::MathConstants<float>::halfPi
-                           + 0.82f * juce::MathConstants<float>::twoPi,
+                           + 0.72f * juce::MathConstants<float>::twoPi,
                        true);
-    g.setColour (palette::accent
-                     .withAlpha (processor.isPoweredOn() ? 1.0f : 0.35f));
+    g.setColour (palette::accent.withAlpha (alpha));
     g.strokePath (arc, juce::PathStrokeType (thickness,
                                              juce::PathStrokeType::curved,
                                              juce::PathStrokeType::rounded));
 
-    g.setColour (palette::textPrimary
-                     .withAlpha (processor.isPoweredOn() ? 1.0f : 0.4f));
-    g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
+    g.setColour (palette::textPrimary.withAlpha (alpha));
+    g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
     g.drawText (caps ("TM"), area, juce::Justification::centred, false);
 }
 
@@ -303,7 +435,7 @@ void TempoMatchAudioProcessorEditor::drawRingDial (juce::Graphics& g,
                                                    juce::Rectangle<float> area,
                                                    double bpm)
 {
-    const float thickness = 13.0f;
+    const float thickness = area.getWidth() < 120.0f ? 10.0f : 13.0f;
     auto ring = area.reduced (thickness * 0.5f + 2.0f);
 
     // Track.
@@ -364,8 +496,11 @@ void TempoMatchAudioProcessorEditor::drawWaveformBars (juce::Graphics& g,
 
 void TempoMatchAudioProcessorEditor::resized()
 {
-    const auto layout = computeLayout (getLocalBounds());
+    const auto layout = computeLayout (getLocalBounds(), isCompact());
     titleLabel.setBounds       (layout.title);
+    subtitleLabel.setBounds    (layout.subtitle);
+    modeSelector.setBounds     (layout.segmented);
+
     bpmCaptionLabel.setBounds  (layout.bpmCaption);
     bpmLabel.setBounds         (layout.bpm);
     bpmDetailLabel.setBounds   (layout.bpmDetail);
@@ -391,7 +526,8 @@ void TempoMatchAudioProcessorEditor::changeListenerCallback (juce::ChangeBroadca
 void TempoMatchAudioProcessorEditor::timerCallback()
 {
     barPhase += 0.35f;
-    repaint (computeLayout (getLocalBounds()).waveform.expanded (2));
+    if (! isCompact())
+        repaint (computeLayout (getLocalBounds(), false).waveform.expanded (2));
 
     if (processor.isPoweredOn() != lastPoweredOn)   // host automated the bypass
     {
@@ -471,7 +607,17 @@ void TempoMatchAudioProcessorEditor::refreshFromResult()
                                 : "Also close: " + alternates.joinIntoString ("  -  ")),
                             juce::dontSendNotification);
 
-    vibeLabel.setText (caps (result.vibe.name), juce::dontSendNotification);
+    // FULL: green vibe name. COMPACT: grey also-close alternate key in the
+    // same slot (first alternate only, no score).
+    vibeLabel.setColour (juce::Label::textColourId,
+                         isCompact() ? palette::textSecondary : palette::accent);
+    vibeLabel.setText (caps (isCompact()
+                                 ? (result.keyAlternates.empty()
+                                        ? juce::String()
+                                        : "Also close: "
+                                              + result.keyAlternates.front().first)
+                                 : result.vibe.name),
+                       juce::dontSendNotification);
     similarLabel.setText (caps (result.vibe.similarTo.isEmpty()
                                     ? ""
                                     : "Similar to " + result.vibe.similarTo),

@@ -3,13 +3,18 @@
 //==============================================================================
 // PluginEditor.h — the Tempo Match window.
 //
-// Final locked design (DEARIS, 2026-12-20): Apple-clean vertical layout,
-// 300x560. Graphite gradient, green activity ring around the BPM, waveform
-// bars, frosted key card with the vibe + similar artists + flow tip inside
-// it, dashed drag-and-drop zone, system-blue pill SCAN button. ALL text is
+// Final locked design (DEARIS, 2026-12-20): Apple-clean vertical layout.
+// Graphite gradient, green activity ring around the BPM, waveform bars,
+// frosted key card with the vibe + similar artists + flow tip inside it,
+// dashed drag-and-drop zone, system-blue pill SCAN button. ALL text is
 // ALL CAPS. No piano strip, no phone frame.
 //
-// Header: power/bypass button top-left, title centered, small logo top-right.
+// Header: left-side stacked column (logo on top, power/bypass below —
+// both same size, nothing on the right) with an Apple-style COMPACT | FULL
+// segmented control beside it. Title + subtitle small at the very bottom.
+// FULL is 300x560 (everything); COMPACT is 220x400 (ring BPM, key,
+// also-close alternate key in place of the vibe name, SCAN). Mode
+// persists in saved state; default FULL.
 // Listens to the processor for finished analyses.
 //==============================================================================
 
@@ -47,10 +52,20 @@ private:
         bool poweredOn = true;
     };
 
+    // Apple-style COMPACT | FULL segmented pill under the title.
+    struct ModeSelector : public juce::Component
+    {
+        std::function<void (bool compact)> onChange;
+        bool compact = false;
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+    };
+
     void timerCallback() override;   // captured-seconds readout + bar animation
     void refreshFromResult();
     void applyPowerState();          // dim/disable everything when bypassed
-
+    void applyMode (bool compact);   // show/hide sections + resize window
+    bool isCompact() const { return modeSelector.compact; }
     // Paint helpers (all drawn with Graphics — no image assets).
     void drawLogoMark (juce::Graphics&, juce::Rectangle<float> area);
     void drawRingDial (juce::Graphics&, juce::Rectangle<float> area, double bpm);
@@ -59,6 +74,8 @@ private:
     TempoMatchAudioProcessor& processor;
 
     juce::Label titleLabel;
+    juce::Label subtitleLabel;    // "BPM + KEY FINDER" under the title
+    ModeSelector modeSelector;
     juce::Label bpmCaptionLabel;  // "BPM" inside the ring
     juce::Label bpmLabel;         // big number inside the ring
     juce::Label bpmDetailLabel;   // half/double-time candidates
@@ -66,12 +83,13 @@ private:
     juce::Label keyLabel;         // big key
     juce::Label keyDetailLabel;   // alternates with scores
     juce::Label vibeCaptionLabel; // "VIBE"
-    juce::Label vibeLabel;        // vibe name, one line, green
+    juce::Label vibeLabel;        // FULL: vibe name (green); COMPACT: also-close key (grey)
     juce::Label similarLabel;     // "SIMILAR TO ..."
     juce::Label flowLabel;        // how to rap/sing on it
     juce::Label statusLabel;      // source / captured seconds / hints
     juce::TextButton scanButton { "SCAN" };
     PowerButton powerButton;
+
     bool lastPoweredOn = true;   // timer watches for host-automated changes
 
     bool dragHovering = false;

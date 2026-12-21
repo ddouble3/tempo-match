@@ -56,6 +56,11 @@ public:
     void setPoweredOn (bool on);
     void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
+    // Display mode: FULL (everything) or COMPACT (essentials). Persisted in
+    // saved state; default FULL. Purely visual — analysis is identical.
+    bool isCompactMode() const { return compactMode.load(); }
+    void setCompactMode (bool compact) { compactMode.store (compact); }
+
     //==========================================================================
     // Called from the editor (message thread).
     void scanCapturedAudio();                       // analyze the rolling capture
@@ -81,6 +86,7 @@ private:
 
     juce::AudioFormatManager formatManager;
     juce::AudioParameterBool* powerParameter = nullptr;  // owned by the processor
+    std::atomic<bool> compactMode { false };             // display mode (default FULL)
 
     void runAnalysisAsync (std::vector<float> monoSamples,
                            double sourceSampleRate,

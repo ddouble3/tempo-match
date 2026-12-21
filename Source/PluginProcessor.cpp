@@ -232,6 +232,7 @@ void TempoMatchAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     stream.writeString (result.vibe.similarTo);
     stream.writeString (result.vibe.flowTip);
     stream.writeBool (isPoweredOn());
+    stream.writeBool (isCompactMode());
 }
 
 void TempoMatchAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -252,8 +253,11 @@ void TempoMatchAudioProcessor::setStateInformation (const void* data, int sizeIn
         result.vibe.similarTo = stream.readString();
         result.vibe.flowTip = stream.readString();
     }
-    if (stream.getNumBytesRemaining() > 0)   // power state (newest builds; default ON)
+    if (stream.getNumBytesRemaining() > 0)   // power state (newer builds; default ON)
         setPoweredOn (stream.readBool());
+    if (stream.getNumBytesRemaining() > 0)   // display mode (newer builds; default FULL)
+        setCompactMode (stream.readBool());
+    // (Any trailing bytes from older builds are ignored.)
     result.valid = result.bpm > 0.0 && result.key.isNotEmpty();
     // Older state has no similar/flow (or an old-style vibe string):
     // recompute the whole vibe from tempo + mode so the readout is current.
