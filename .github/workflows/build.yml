@@ -1,0 +1,51 @@
+name: Build Tempo Match
+
+# Free GitHub-hosted runners build the plugin for Mac (AU + VST3) and
+# Windows (VST3) so nobody needs Xcode/Visual Studio installed locally.
+# Push to GitHub, open the Actions tab, download the artifacts.
+# Note: builds are unsigned — macOS users may need to right-click > Open
+# or clear quarantine (xattr -cr) until the plugin is signed/notarized.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macOS-AU-VST3
+          - os: windows-latest
+            name: Windows-VST3
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (macOS)
+        if: runner.os == 'macOS'
+        run: cmake -B build -G Xcode
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          mkdir -p dist
+          find build -name "*.component" -o -name "*.vst3" -o -name "*.exe" -o -name "*.app" | while read -r f; do
+            cp -R "$f" dist/ || true
+          done
+          ls -R dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist
