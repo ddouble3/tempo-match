@@ -19,6 +19,8 @@ jobs:
         include:
           - os: macos-15
             name: macOS-AU-VST3
+          - os: macos-15-intel
+            name: macOS-AU-VST3-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
