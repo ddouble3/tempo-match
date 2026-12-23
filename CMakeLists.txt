@@ -26,7 +26,7 @@ FetchContent_MakeAvailable(JUCE)
 # "Tempo Match" — named by DEARI$ (2026-12-20). Manufacturer/plugin codes
 # kept from the first build so hosts see a stable identity.
 juce_add_plugin(TempoMatch
-    COMPANY_NAME              "Dearis"
+    COMPANY_NAME              "NAH"
     PLUGIN_MANUFACTURER_CODE  Dris          # 4 chars, at least one capital
     PLUGIN_CODE               Dbkf          # 4 chars, unique per plugin
     BUNDLE_ID                 com.dearis.tempomatch
